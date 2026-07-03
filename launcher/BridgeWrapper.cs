@@ -36,6 +36,9 @@ class BridgeWrapper {
     [DllImport("user32.dll")]
     static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
 
+    [DllImport("user32.dll")]
+    static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     const uint WM_COMMAND = 0x0111;
@@ -58,12 +61,15 @@ class BridgeWrapper {
         } catch { }
     }
 
+    static volatile bool _running = true;
+
     static void Main(string[] args) {
         SetErrorMode(0x0001 | 0x0002 | 0x0004 | 0x0008);
 
         string baseDir = Path.GetDirectoryName(
             System.Reflection.Assembly.GetExecutingAssembly().Location);
         string bridgePath = Path.Combine(baseDir, "bridge", "VolumetricaBridge.exe");
+        string corePath = Path.Combine(baseDir, "Deepchart.Core.exe");
 
         string logPath = null;
         try {
@@ -77,6 +83,7 @@ class BridgeWrapper {
 
         Log("=== BridgeWrapper starting ===");
         Log("Bridge path: " + bridgePath);
+        Log("Core path: " + corePath);
 
         if (!File.Exists(bridgePath)) {
             Log("ERROR: Bridge executable not found");
@@ -105,24 +112,28 @@ class BridgeWrapper {
         }
 
         if (waitMode) {
-            Thread monitor = new Thread(() => MonitorDialogs(proc)) {
+            _running = true;
+
+            Thread bridgeMonitor = new Thread(() => MonitorDialogs(proc)) {
                 IsBackground = true,
                 Priority = ThreadPriority.AboveNormal
             };
-            monitor.Start();
-            Log("Per-process dialog monitor started");
+            bridgeMonitor.Start();
+            Log("Bridge dialog monitor started");
 
             Thread globalMonitor = new Thread(() => MonitorGlobalDialogs()) {
                 IsBackground = true,
                 Priority = ThreadPriority.AboveNormal
             };
             globalMonitor.Start();
-            Log("Global dialog monitor started");
+            Log("Global dialog monitor started (runs until all DeepCharts exit)");
 
             proc.WaitForExit();
             Log("Bridge exited, code: " + proc.ExitCode);
 
             Thread.Sleep(5000);
+            _running = false;
+            Thread.Sleep(1000);
         }
 
         Cleanup();
@@ -191,20 +202,43 @@ class BridgeWrapper {
     static void MonitorGlobalDialogs() {
         int dismissed = 0;
 
-        Thread.Sleep(300);
+        Thread.Sleep(500);
 
-        for (int i = 0; i < 300; i++) {
-            Thread.Sleep(100);
+        while (_running) {
+            Thread.Sleep(300);
             try {
                 EnumWindows((hWnd, _) => {
+                    if (!_running) return false;
                     if (!IsWindowVisible(hWnd)) return true;
+
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
 
                     StringBuilder cn = new StringBuilder(256);
                     GetClassName(hWnd, cn, 256);
-                    if (cn.ToString() != "#32770") return true;
+                    string className = cn.ToString();
 
-                    DismissDialog(hWnd);
-                    dismissed++;
+                    StringBuilder titleBuf = new StringBuilder(512);
+                    GetWindowText(hWnd, titleBuf, 512);
+                    string title = titleBuf.ToString();
+
+                    if (className == "#32770") {
+                        StringBuilder bodyBuf = new StringBuilder(512);
+                        IntPtr hStatic = FindWindowEx(hWnd, IntPtr.Zero, "Static", null);
+                        if (hStatic != IntPtr.Zero) {
+                            GetWindowText(hStatic, bodyBuf, 512);
+                        }
+                        Log("Dialog #" + pid + ": Title='" + title + "' Body='" + bodyBuf + "'");
+                        DismissDialog(hWnd);
+                        dismissed++;
+                    } else if (title.Length > 0 && title.Length < 200) {
+                        string lower = title.ToLower();
+                        if (lower.Contains("error") || lower.Contains("system") ||
+                            lower.Contains("file") || lower.Contains("deepchart") ||
+                            lower.Contains("notification") || lower.Contains("warning")) {
+                            Log("Window #" + pid + " class=" + className + " Title='" + title + "'");
+                        }
+                    }
                     return true;
                 }, IntPtr.Zero);
             } catch { }

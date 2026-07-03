@@ -308,9 +308,9 @@ class DeepChartsLauncher
 
     static void StartCore()
     {
-        ProcessStartInfo psi = new ProcessStartInfo(
-            Path.Combine(BaseDir, "app", "Deepchart.Core.exe"));
-        psi.WorkingDirectory = BaseDir;
+        string coreExe = Path.Combine(BaseDir, "app", "Deepchart.Core.exe");
+        ProcessStartInfo psi = new ProcessStartInfo(coreExe);
+        psi.WorkingDirectory = Path.GetDirectoryName(coreExe);
         psi.UseShellExecute = false;
 
         Process core;
