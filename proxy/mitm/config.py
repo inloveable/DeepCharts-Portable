@@ -83,10 +83,10 @@ BRIDGE_HTTP_TIMEOUT = float(os.environ.get("BRIDGE_HTTP_TIMEOUT", "2.0"))
 BRIDGE_READ_SIZE = int(os.environ.get("BRIDGE_READ_SIZE", "65536"))
 
 # Symbols to auto-subscribe after CQG login (comma-separated)
-DEFAULT_SYMBOLS = os.environ.get(
-    "CQG_SYMBOLS",
-    "NQ-CME,ES-CME,CL-CME,GC-CME,SI-CME,MNQ-CME,MES-CME"
-)
+# Disabled: bridge handles symbol resolution on its own.
+# Injection of wrong symbol format (e.g. "NQ-CME" vs CQG's "F.US.ENQU26") causes
+# "Requested symbol was not found" errors that Deepchart.Core shows as notifications.
+DEFAULT_SYMBOLS = os.environ.get("CQG_SYMBOLS", "")
 SYMBOLS = [s.strip() for s in DEFAULT_SYMBOLS.split(",") if s.strip()]
 
 # Market data subscription level (3=LEVEL_TRADES_BBA_VOLUMES)
