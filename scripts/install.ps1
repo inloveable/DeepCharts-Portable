@@ -338,34 +338,22 @@ if ($csc) {
     $bridgeConfig = Join-Path $root "app\bridge\VolumetricaBridge.exe.config"
     $serializerDll = Join-Path $root "app\bridge\mscorlib.XmlSerializers.dll"
 
-    # Remove any broken/old XmlSerializers stub
-    if (Test-Path $serializerDll) {
-        $dllSize = (Get-Item $serializerDll).Length
-        if ($dllSize -lt 10000) {
-            Remove-Item $serializerDll -Force
-            Write-Host "  Removed broken XmlSerializers stub ($dllSize bytes)"
-        }
-    }
-
     # Add xmlSerializerUseReflection to bridge config (bypasses need for pre-generated DLL)
+    # MUST be inside <runtime> section with correct syntax
     if (Test-Path $bridgeConfig) {
         $cfg = Get-Content $bridgeConfig -Raw
         if ($cfg -notmatch "xmlSerializerUseReflection") {
-            $cfg = $cfg.Replace("</configuration>", @"
-    <system.xml.serialization>
-      <xmlSerializerUseReflection="true"/>
-    </system.xml.serialization>
-</configuration>
-"@)
-            Set-Content -Path $bridgeConfig -Value $cfg -Force
-            Write-Host "[+] Bridge config updated: xmlSerializerUseReflection=true"
+            # Insert before closing </runtime> tag
+            $cfg = $cfg.Replace('</runtime>', '        <xmlSerializerUseReflection enabled="true"/>' + "`n" + '    </runtime>')
+            Set-Content -Path $bridgeConfig -Value $cfg -Encoding UTF8 -Force
+            Write-Host "[+] Bridge config updated: xmlSerializerUseReflection=true (in <runtime>)"
         } else {
             Write-Host "[+] Bridge config already has xmlSerializerUseReflection"
         }
     }
 
-    # Generate mscorlib.XmlSerializers.dll (required by VolumetricaBridge for XML serialization)
-    # Without this DLL, the bridge shows "system cannot find the file specified" error
+    # Generate mscorlib.XmlSerializers.dll stub (bridge needs this file to exist on disk)
+    # The bridge catches the manifest mismatch error but proceeds with xmlSerializerUseReflection
     $bridgeExe = Join-Path $root "app\bridge\VolumetricaBridge.exe"
     $serializerIl = Join-Path $scriptRoot "serializer.il"
 
@@ -417,6 +405,28 @@ if ($csc) {
     if (-not $serializerGenerated) {
         Write-Host "  [!] Could not generate mscorlib.XmlSerializers.dll"
         Write-Host "      Bridge will still work (BridgeWrapper suppresses the error dialog)"
+    }
+
+    # Copy stub to app/ root (Deepchart.Core may also need it)
+    $appRootDll = Join-Path $root "app\mscorlib.XmlSerializers.dll"
+    if ((Test-Path $serializerDll) -and -not (Test-Path $appRootDll)) {
+        Copy-Item $serializerDll $appRootDll -Force
+        Write-Host "[+] Copied XmlSerializers stub to app/"
+    }
+
+    # Fix Deepchart.Core.exe.config: add runtime settings
+    $coreConfig = Join-Path $root "app\Deepchart.Core.exe.config"
+    if (Test-Path $coreConfig) {
+        $cfg = Get-Content $coreConfig -Raw
+        $changed = $false
+        if ($cfg -notmatch "bypassTrustedAppStrongNames") {
+            $cfg = $cfg.Replace('<runtime>', '<runtime>' + "`n" + '    <legacyUnhandledExceptionPolicy enabled="1"/>' + "`n" + '    <bypassTrustedAppStrongNames enabled="true"/>' + "`n" + '    <generatePublisherEvidence enabled="false"/>')
+            $changed = $true
+        }
+        if ($changed) {
+            Set-Content -Path $coreConfig -Value $cfg -Encoding UTF8 -Force
+            Write-Host "[+] Core config updated: bypassTrustedAppStrongNames, generatePublisherEvidence"
+        }
     }
 
 } else {

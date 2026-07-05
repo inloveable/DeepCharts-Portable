@@ -68,6 +68,8 @@ Everything starts automatically — proxy, bridge, Deepchart. No console windows
 | No data after connect | `.\scripts\toggle-hosts.ps1` as Admin |
 | Port 443 occupied by iphlpsvc | `net stop iphlpsvc` |
 | Deepchart won't start | Kill all: `Get-Process python,Deepchart,Volumetrica* \| Stop-Process -Force` then double-click `Deepchart.exe` |
+| "System file is not specific" | You're running `app\Deepchart.Core.exe` directly. Use `Deepchart.exe` at repo root instead. |
+| Bridge not listening on ports 1100-1103 | Check `app\bridge\mscorlib.XmlSerializers.dll` exists and bridge config has `xmlSerializerUseReflection` |
 | Need to use MotiveWave/QuantTower | Run `.\scripts\toggle-hosts.ps1` to remove hosts entries. Run again to re-add for Deepchart. |
 
 Run `.\scripts\diagnose.ps1` to get a full diagnostic report.
@@ -95,10 +97,13 @@ Deepchart.exe ──▶ VolumetricaBridge.exe ──▶ Bridge MITM Proxy ──
 ```
 DeepCharts-Portable/
 ├── Deepchart.exe              # Launcher (double-click to run)
+├── AGENTS.md                  # AI assistant setup guide
+├── README.md
 ├── app/                       # Runtime binaries
 │   ├── Deepchart.Core.exe     # Patched Deepchart
 │   ├── BridgeWrapper.exe      # Dialog auto-dismiss wrapper
 │   ├── bridge/                # VolumetricaBridge + DLLs
+│   │   └── mscorlib.XmlSerializers.dll  # Stub for bridge init
 │   ├── Default/               # Symbol DB, exchanges
 │   ├── Sounds/                # Voice + alert sounds
 │   └── de/es/it/zh/           # Localization
@@ -123,6 +128,7 @@ DeepCharts-Portable/
 │   ├── proxy_service.ps1      # Background service
 │   ├── build_launcher.ps1     # Compile launcher
 │   ├── diagnose.ps1           # Full diagnostic
+│   ├── serializer.il          # IL stub for XmlSerializers
 │   └── toggle-hosts.ps1       # Toggle CQG hosts entries
 └── docs/
 ```
@@ -189,6 +195,8 @@ Output: `Deepchart.exe` at repo root, `app\BridgeWrapper.exe`.
 | `app/Deepchart.Core.exe` | Patched Deepchart core |
 | `app/BridgeWrapper.exe` | Auto-dismisses .NET error dialogs |
 | `app/bridge/VolumetricaBridge.exe` | Patched VolumetricaBridge |
+| `app/bridge/VolumetricaBridge.exe.config` | Bridge config (xmlSerializerUseReflection) |
+| `app/Deepchart.Core.exe.config` | Core config (bypassTrustedAppStrongNames) |
 | `proxy/mitm/bridge_mitm_proxy.py` | MITM proxy — intercepts Bridge↔CQG |
 | `proxy/mitm/vol_hist_server.py` | Mock historical data server |
 | `proxy/mitm/config.py` | Central config (env-var overridable) |
@@ -204,6 +212,7 @@ Output: `Deepchart.exe` at repo root, `app\BridgeWrapper.exe`.
 | `scripts/diagnose.ps1` | Full diagnostic report |
 | `scripts/proxy_service.ps1` | Background proxy service |
 | `scripts/toggle-hosts.ps1` | Toggle CQG hosts entries |
+| `scripts/serializer.il` | IL stub for generating XmlSerializers DLL |
 | `userdata/` | Templates, workspaces, settings, sounds |
 
 ## Disclaimer
