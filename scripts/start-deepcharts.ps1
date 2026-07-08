@@ -59,15 +59,17 @@ Write-Log "[+] Python: $python ($v)"
 $reqFile = Join-Path $REPO "proxy\mitm\requirements.txt"
 if (Test-Path $reqFile) {
     $missing = @()
+    $pkgMap = @{ "cryptography" = "cryptography"; "websockets" = "websockets"; "protobuf" = "google.protobuf" }
     foreach ($pkg in @("cryptography", "websockets", "protobuf")) {
+        $importName = $pkgMap[$pkg]
         try {
-            & $python -c "import $pkg" 2>&1 | Out-Null
+            $result = & $python -c "import $importName" 2>&1
             if ($LASTEXITCODE -ne 0) { $missing += $pkg }
         } catch { $missing += $pkg }
     }
     if ($missing.Count -gt 0) {
         Write-Host "[*] Installing missing Python packages: $($missing -join ', ')" -ForegroundColor Yellow
-        & $python -m pip install -r $reqFile --quiet 2>&1 | Out-Null
+        $pipOutput = & $python -m pip install -r $reqFile --quiet 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Err "Failed to install Python packages. Run: $python -m pip install -r $reqFile"
         }

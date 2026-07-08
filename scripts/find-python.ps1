@@ -31,7 +31,7 @@ function Test-RealPython {
 }
 
 # 1. Check saved config from installer
-$rootDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$rootDir = Split-Path -Parent $PSScriptRoot
 $pyPathFile = Join-Path $rootDir ".python_path"
 if (Test-Path $pyPathFile) {
     try {
