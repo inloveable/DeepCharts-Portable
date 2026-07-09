@@ -1,5 +1,6 @@
 param(
-    [switch]$Background
+    [switch]$Background,
+    [switch]$SkipValidation
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,7 +77,22 @@ if (Test-Path $reqFile) {
     }
 }
 
-# -- 1b. Pre-flight checks --
+# -- 1b. Run config validator (prevents issues before they happen) --
+if (-not $SkipValidation) {
+    $validatorScript = Join-Path $PSScriptRoot "validate-config.ps1"
+    if (Test-Path $validatorScript) {
+        Write-Log "[*] Running config validator..."
+        $validatorOutput = & $validatorScript 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err "Config validation found issues that could not be auto-fixed."
+            Write-Err "Check logs/validate.log for details."
+            exit 1
+        }
+        Write-Log "[+] Config validation passed"
+    }
+}
+
+# -- 1c. Pre-flight checks --
 # Verify ports are available (after killing old processes)
 $port443 = Get-NetTCPConnection -LocalPort 443 -ErrorAction SilentlyContinue
 if ($port443) {
@@ -245,4 +261,19 @@ if (Test-Path $coreExe) {
 
 if (-not $Background) {
     Write-Host "DeepCharts started successfully"
+}
+
+# -- 7. Run health check (detects issues after startup) --
+if (-not $SkipValidation) {
+    $healthCheckScript = Join-Path $PSScriptRoot "health-check.ps1"
+    if (Test-Path $healthCheckScript) {
+        Write-Log "[*] Running health check in 15 seconds..."
+        Start-Sleep -Seconds 15
+        $healthOutput = & $healthCheckScript -AutoFix 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Log "[!] Health check found issues. Check logs/health-check.log"
+        } else {
+            Write-Log "[+] Health check passed — system is healthy"
+        }
+    }
 }
