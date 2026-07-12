@@ -1,4 +1,4 @@
-# validate-config.ps1 — Config Validator for DeepCharts Portable
+﻿# validate-config.ps1 - Config Validator for DeepCharts Portable
 # Layer 1: Prevents config issues before they cause problems
 # Run before DeepCharts starts to validate and auto-fix all configs
 
@@ -30,13 +30,13 @@ function Log {
 function Add-Issue {
     param([string]$Check, [string]$Detail, [string]$FixAction = "")
     $script:issues += @{ Check = $Check; Detail = $Detail; Fix = $FixAction }
-    Log "FAIL: $Check — $Detail" "ERROR"
+    Log "FAIL: $Check - $Detail" "ERROR"
 }
 
 function Add-Fix {
     param([string]$Check, [string]$Detail)
     $script:fixes += @{ Check = $Check; Detail = $Detail }
-    Log "FIXED: $Check — $Detail" "FIX"
+    Log "FIXED: $Check - $Detail" "FIX"
 }
 
 Write-Host "`n========================================" -ForegroundColor Cyan
@@ -128,7 +128,7 @@ if (Test-Path $coreConfigPath) {
         Log "Core config saved with fixes" "FIX"
     }
 } else {
-    Add-Issue "Core config not found" "$coreConfigPath does not exist" "Cannot fix — file missing"
+    Add-Issue "Core config not found" "$coreConfigPath does not exist" "Cannot fix - file missing"
 }
 
 # ============================================
@@ -139,7 +139,7 @@ $bridgeConfigPath = Join-Path $rootDir "app\bridge\VolumetricaBridge.exe.config"
 if (Test-Path $bridgeConfigPath) {
     $bridgeCfg = Get-Content $bridgeConfigPath -Raw
 
-    # Settings that BREAK Bridge — must NOT be present
+    # Settings that BREAK Bridge - must NOT be present
     $forbiddenBridgeSettings = @(
         @{ Name = "bypassTrustedAppStrongNames"; Pattern = 'bypassTrustedAppStrongNames' },
         @{ Name = "legacyUnhandledExceptionPolicy"; Pattern = 'legacyUnhandledExceptionPolicy' },
@@ -164,7 +164,7 @@ if (Test-Path $bridgeConfigPath) {
         Log "Bridge config saved with fixes" "FIX"
     }
 } else {
-    Add-Issue "Bridge config not found" "$bridgeConfigPath does not exist" "Cannot fix — file missing"
+    Add-Issue "Bridge config not found" "$bridgeConfigPath does not exist" "Cannot fix - file missing"
 }
 
 # ============================================
@@ -195,7 +195,7 @@ if (Test-Path $pythonPathFile) {
                 Set-Content -Path $pythonPathFile -Value $py311 -NoNewline -Force
                 Add-Fix "Python version" "Switched to $py311"
             } else {
-                Add-Issue "Python 3.11 not found" "Cannot auto-fix — install Python 3.11" ""
+                Add-Issue "Python 3.11 not found" "Cannot auto-fix - install Python 3.11" ""
             }
         }
     } else {
@@ -235,7 +235,7 @@ $stubPaths = @(
 foreach ($stub in $stubPaths) {
     $fullPath = Join-Path $rootDir $stub.Path
     if (-not (Test-Path $fullPath)) {
-        Add-Issue "$($stub.Name) missing" "$fullPath does not exist" "Cannot auto-fix — regenerate with ilasm"
+        Add-Issue "$($stub.Name) missing" "$fullPath does not exist" "Cannot auto-fix - regenerate with ilasm"
     } else {
         $size = (Get-Item $fullPath).Length
         if ($size -lt 1000) {
@@ -257,7 +257,7 @@ $certPaths = @(
 foreach ($cert in $certPaths) {
     $fullPath = Join-Path $rootDir $cert.Path
     if (-not (Test-Path $fullPath)) {
-        Add-Issue "$($cert.Name) missing" "$fullPath does not exist" "Cannot auto-fix — regenerate certs"
+        Add-Issue "$($cert.Name) missing" "$fullPath does not exist" "Cannot auto-fix - regenerate certs"
     }
 }
 
@@ -267,12 +267,12 @@ foreach ($cert in $certPaths) {
 Write-Host "[7/7] Checking launcher..." -ForegroundColor White
 $launcherPath = Join-Path $rootDir "Deepchart.exe"
 if (-not (Test-Path $launcherPath)) {
-    Add-Issue "Launcher not found" "$launcherPath does not exist" "Cannot auto-fix — recompile from launcher/"
+    Add-Issue "Launcher not found" "$launcherPath does not exist" "Cannot auto-fix - recompile from launcher/"
 } else {
     $launcherExe = Get-Item $launcherPath
     $age = (Get-Date) - $launcherExe.LastWriteTime
     if ($age.TotalDays -gt 30) {
-        Log "Launcher is $([math]::Round($age.TotalDays)) days old — consider recompiling" "WARN"
+        Log "Launcher is $([math]::Round($age.TotalDays)) days old - consider recompiling" "WARN"
     }
 }
 
@@ -298,7 +298,7 @@ if ($issues.Count -eq 0) {
         }
     }
     if ($DryRun) {
-        Write-Host "`nDRY RUN — no changes were made. Run without -DryRun to apply fixes." -ForegroundColor Yellow
+        Write-Host "`nDRY RUN - no changes were made. Run without -DryRun to apply fixes." -ForegroundColor Yellow
     }
 }
 

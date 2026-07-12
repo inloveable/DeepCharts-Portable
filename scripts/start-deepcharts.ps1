@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Background,
     [switch]$SkipValidation
 )
@@ -273,7 +273,7 @@ if (-not $SkipValidation) {
         if ($LASTEXITCODE -ne 0) {
             Write-Log "[!] Health check found issues. Check logs/health-check.log"
         } else {
-            Write-Log "[+] Health check passed — system is healthy"
+            Write-Log "[+] Health check passed - system is healthy"
         }
     }
 }
