@@ -21,13 +21,23 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import config
 
 # ─── Configuration ─────────────────────────────────────────────────────────────
-PROXY_PORT          = config.BRIDGE_PROXY_PORT
-REAL_CQG_HOST       = config.REAL_CQG_HOST
-REAL_CQG_PORT       = config.REAL_CQG_PORT
-SNI_HOST            = config.SNI_HOST
+# Allow env var override (set by launch.vbs before hosts redirect)
+import socket as _resolve_socket
+_CQG_UPSTREAM_IP = os.environ.get("CQG_UPSTREAM_IP")
+if not _CQG_UPSTREAM_IP:
+    try:
+        _CQG_UPSTREAM_IP = _resolve_socket.getaddrinfo(config.SNI_HOST, config.REAL_CQG_PORT, _resolve_socket.AF_INET)[0][4][0]
+    except Exception:
+        _CQG_UPSTREAM_IP = config.REAL_CQG_HOST
+os.environ.setdefault("CQG_UPSTREAM_IP", _CQG_UPSTREAM_IP)
 
-TARGET_PRIVATE_LABEL  = config.TARGET_PRIVATE_LABEL
-TARGET_CLIENT_APP_ID  = config.TARGET_CLIENT_APP_ID
+PROXY_PORT          = int(os.environ.get("BRIDGE_PROXY_PORT", str(config.BRIDGE_PROXY_PORT)))
+REAL_CQG_HOST       = os.environ.get("CQG_UPSTREAM_IP", config.REAL_CQG_HOST)
+REAL_CQG_PORT       = int(os.environ.get("REAL_CQG_PORT", str(config.REAL_CQG_PORT)))
+SNI_HOST            = os.environ.get("SNI_HOST", config.SNI_HOST)
+
+TARGET_PRIVATE_LABEL  = os.environ.get("TARGET_PRIVATE_LABEL", config.TARGET_PRIVATE_LABEL)
+TARGET_CLIENT_APP_ID  = os.environ.get("TARGET_CLIENT_APP_ID", config.TARGET_CLIENT_APP_ID)
 TARGET_CLIENT_VERSION = config.TARGET_CLIENT_VERSION
 CQG_USERNAME          = config.CQG_USERNAME
 CQG_PASSWORD          = config.CQG_PASSWORD
@@ -324,6 +334,9 @@ def build_pong_response(payload: bytes, mask_key: bytes):
         return None
 
 
+LOGON_MIN_INTERVAL = 15
+_last_logon_time = [0.0]
+
 # ─── Logon patcher ─────────────────────────────────────────────────────────────
 def patch_logon_protobuf(payload: bytes, mask_key: bytes, fin: int, opcode: int):
     raw = bytearray(payload)
@@ -393,6 +406,16 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                             client_w.write(pong_frame)
                             await client_w.drain()
                         patched = patch_logon_protobuf(payload, mask_key, fin, opcode)
+                        if patched:
+                            _now_lr = time.time()
+                            elapsed = _now_lr - _last_logon_time[0]
+                            _last_logon_time[0] = _now_lr
+                            if elapsed < LOGON_MIN_INTERVAL:
+                                wait_sec = LOGON_MIN_INTERVAL - elapsed
+                                wait_sec = min(wait_sec, 30)
+                                log.info(f"  [RATE LIMIT] Waiting {wait_sec:.0f}s before forwarding logon (last was {elapsed:.0f}s ago)")
+                                await asyncio.sleep(wait_sec)
+                            log.info("  [RATE LIMIT] Forwarding logon to CQG now")
                         send_bytes = tb_patched if tb_patched else (patched if patched else raw_frame)
                         cqg_w.write(send_bytes)
                     else:

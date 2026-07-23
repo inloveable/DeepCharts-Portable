@@ -16,6 +16,12 @@
 
 $script:PythonExe = $null
 
+# 0. Check PYTHON_EXE env var (set by launch.vbs)
+if ($env:PYTHON_EXE -and (Test-Path $env:PYTHON_EXE)) {
+    $script:PythonExe = $env:PYTHON_EXE
+    return
+}
+
 # Helper: Test if a python path is real (not a Windows Store stub)
 function Test-RealPython {
     param([string]$Path)
