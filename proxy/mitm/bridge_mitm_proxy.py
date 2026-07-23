@@ -29,8 +29,6 @@ SNI_HOST            = config.SNI_HOST
 TARGET_PRIVATE_LABEL  = config.TARGET_PRIVATE_LABEL
 TARGET_CLIENT_APP_ID  = config.TARGET_CLIENT_APP_ID
 TARGET_CLIENT_VERSION = config.TARGET_CLIENT_VERSION
-CQG_USERNAME          = config.CQG_USERNAME
-CQG_PASSWORD          = config.CQG_PASSWORD
 
 CA_DIR   = config.CA_DIR
 CA_CERT  = config.CA_CERT
@@ -58,46 +56,30 @@ log.addHandler(_stream_handler)
 log.propagate = False
 
 # ─── Protobuf imports ──────────────────────────────────────────────────────────
+_reporoot = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+possible_paths = [
+    os.path.join(_reporoot, "proxy", "cqg"),
+    os.path.join(_reporoot, "cqg_test"),
+]
+
 PROTOBUF_AVAILABLE = False
-
-# Try direct import first (works in PyInstaller bundle where packages are at _MEIPASS)
-for _try_path in [None, os.path.dirname(os.path.abspath(__file__))]:
-    if _try_path and _try_path not in sys.path:
-        sys.path.insert(0, _try_path)
-    try:
-        from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
-        from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
-        from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
-        from WebAPI.market_data_2_pb2 import (
-            MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
-        )
-        PROTOBUF_AVAILABLE = True
-        log.info(f"[IMPORT] CQG protobufs loaded successfully")
-        break
-    except ImportError:
-        if _try_path and _try_path in sys.path:
-            sys.path.remove(_try_path)
-
-# Fallback: try repo-relative paths from __file__
-if not PROTOBUF_AVAILABLE:
-    _reporoot = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    for _path in [os.path.join(_reporoot, "proxy", "cqg"), os.path.join(_reporoot, "cqg_test")]:
-        if os.path.isdir(_path):
-            sys.path.insert(0, os.path.abspath(_path))
-            try:
-                from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
-                from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
-                from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
-                from WebAPI.market_data_2_pb2 import (
-                    MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
-                )
-                PROTOBUF_AVAILABLE = True
-                log.info(f"[IMPORT] CQG protobufs loaded from: {_path}")
-                break
-            except Exception as _e:
-                log.warning(f"[IMPORT] Failed from {_path}: {_e}")
-                if os.path.abspath(_path) in sys.path:
-                    sys.path.remove(os.path.abspath(_path))
+for _path in possible_paths:
+    if os.path.exists(_path):
+        sys.path.insert(0, os.path.abspath(_path))
+        try:
+            from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
+            from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
+            from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
+            from WebAPI.market_data_2_pb2 import (
+                MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
+            )
+            PROTOBUF_AVAILABLE = True
+            log.info(f"[IMPORT] CQG protobufs loaded from: {_path}")
+            break
+        except Exception as _e:
+            log.warning(f"[IMPORT] Failed from {_path}: {_e}")
+            if os.path.abspath(_path) in sys.path:
+                sys.path.remove(os.path.abspath(_path))
 
 if not PROTOBUF_AVAILABLE:
     log.error("[!] CQG protobufs NOT found — patching and decoding will NOT work!")
@@ -314,24 +296,14 @@ def patch_logon_protobuf(payload: bytes, mask_key: bytes, fin: int, opcode: int)
         if msg.HasField("logon"):
             old_pl = msg.logon.private_label
             old_ci = msg.logon.client_app_id
-            old_un = msg.logon.user_name
-            old_pw = msg.logon.password
             msg.logon.private_label  = TARGET_PRIVATE_LABEL
             msg.logon.client_app_id  = TARGET_CLIENT_APP_ID
             if msg.logon.client_version:
                 msg.logon.client_version = TARGET_CLIENT_VERSION
-            if CQG_USERNAME:
-                msg.logon.user_name = CQG_USERNAME
-            if CQG_PASSWORD:
-                msg.logon.password = CQG_PASSWORD
             log.info("  [PATCH] *** LOGON INTERCEPTED AND PATCHED ***")
             log.info(f"  [PATCH] private_label : '{old_pl}' -> '{TARGET_PRIVATE_LABEL}'")
             log.info(f"  [PATCH] client_app_id : '{old_ci}' -> '{TARGET_CLIENT_APP_ID}'")
             log.info(f"  [PATCH] client_version: -> '{TARGET_CLIENT_VERSION}'")
-            if CQG_USERNAME:
-                log.info(f"  [PATCH] user_name    : '{old_un}' -> '{CQG_USERNAME}'")
-            if CQG_PASSWORD:
-                log.info(f"  [PATCH] password     : (patched)")
             return build_ws_frame(opcode, msg.SerializeToString(), fin=fin, mask=True)
     except Exception as e:
         log.error(f"  [PATCH] Failed to parse/patch logon: {e}")
@@ -751,9 +723,8 @@ async def handle(client_r, client_w):
     log.info(f"[-] Disconnected {peer}")
 
 
-# ─── Server factory ──────────────────────────────────────────────────────────────
-async def create_server():
-    """Create and return the MITM proxy server. Does not start serving."""
+# ─── Main ───────────────────────────────────────────────────────────────────────
+async def main():
     global client_ctx
     ensure_ca()
 
@@ -771,11 +742,6 @@ async def create_server():
     log.info(f"[*] Full log: {LOGFILE}")
     log.info("=" * 60)
 
-    return server
-
-
-async def main():
-    server = await create_server()
     async with server:
         await server.serve_forever()
 
