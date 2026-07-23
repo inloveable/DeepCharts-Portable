@@ -30,9 +30,18 @@ That's it. The installer handles everything:
 
 ## Launching
 
-After install, double-click `Deepchart.exe` at the repo root. Everything starts automatically.
+### One-Click VBS Launcher (Recommended)
+Right-click `launch.vbs` at repo root → **Run as administrator**. This:
+1. Kills old processes (Python, BridgeWrapper, etc.)
+2. Stops `iphlpsvc` (HTTP SSL) to free port 443
+3. Resolves upstream CQG IP via Google DNS (8.8.8.8) **before** hosts redirect blocks local resolution
+4. Sets `CQG_UPSTREAM_IP` env var so the proxy uses the real IP, not 127.0.0.1
+5. Calls `scripts\start-deepcharts.ps1` to start proxies, bridge, and chart
 
-**IMPORTANT**: Always launch via `Deepchart.exe` (the launcher), NOT `app\Deepchart.Core.exe`. The launcher starts the proxy, bridge, and wrapper. Running Core directly causes "system file not specific" error because no bridge/proxy is running.
+### Alternative: Deepchart.exe
+After install, double-click `Deepchart.exe` at the repo root.
+
+**IMPORTANT**: Always launch via `launch.vbs` or `Deepchart.exe`, NOT `app\Deepchart.Core.exe`. The launcher starts the proxy, bridge, and wrapper. Running Core directly causes "system file not specific" error.
 
 ## Architecture
 
@@ -99,13 +108,33 @@ copy app\bridge\mscorlib.XmlSerializers.dll app\mscorlib.XmlSerializers.dll
 **Fix**: Ensure stub DLL exists at `app\bridge\mscorlib.XmlSerializers.dll` and bridge config has `<xmlSerializerUseReflection enabled="true"/>` inside `<runtime>`.
 
 ### Port 443 permission denied
-**Fix**: Run as Administrator.
+**Fix**: Run as Administrator. The VBS launcher stops `iphlpsvc` (HTTP SSL) which often binds to 443.
+
+### Port 443 in use by another process (not iphlpsvc)
+**Fix**: `netstat -ano | findstr :443` to find the PID, then `taskkill /PID <PID> /F` or restart Windows.
+
+### 5-minute chart shows no data / TimeBar request rejected
+The proxy intercepts TimeBar requests and replaces corrupt Unix timestamps (>2B) with current time. If you see "Requested data is outside the allowed range" (status 105), the TimeBar fix should prevent this. Check `logs/bridge_mitm_*.log` for `[TIMEBAR]` entries.
+
+### "Requested symbol was not found"
+The bridge handles symbol resolution. CQG may reject invalid symbol formats. Default subscription is disabled; let the Deepchart UI manage symbols.
 
 ### Python not found
 **Fix**: Reinstall Python with "Add to PATH" checked, or run `install.ps1` again.
 
 ### No data after connecting in Deepchart
 **Fix**: Run `.\scripts\toggle-hosts.ps1` as Admin to add CQG hosts entries.
+
+## Environment Variables (set by launch.vbs)
+- `CQG_UPSTREAM_IP` - resolved real CQG IP (bypasses hosts redirect)
+- `REAL_CQG_HOST` - same as above, for bridge_mitm_proxy.py
+- `BRIDGE_PROXY_PORT` - proxy listen port (default 443)
+- `SNI_HOST` - TLS SNI hostname (default demoapi.cqg.com)
+- `PYTHON_EXE` - Python executable path from `.python_path`
+
+## Log Files
+- `logs/bridge_mitm_*.log` - proxy log (logon patches, TimeBar fixes, errors)
+- `logs/vol_hist_*.log` - historical mock server log
 
 ## Files That Must NOT Be Deleted
 
