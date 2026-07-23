@@ -58,30 +58,46 @@ log.addHandler(_stream_handler)
 log.propagate = False
 
 # ─── Protobuf imports ──────────────────────────────────────────────────────────
-_reporoot = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-possible_paths = [
-    os.path.join(_reporoot, "proxy", "cqg"),
-    os.path.join(_reporoot, "cqg_test"),
-]
-
 PROTOBUF_AVAILABLE = False
-for _path in possible_paths:
-    if os.path.exists(_path):
-        sys.path.insert(0, os.path.abspath(_path))
-        try:
-            from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
-            from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
-            from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
-            from WebAPI.market_data_2_pb2 import (
-                MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
-            )
-            PROTOBUF_AVAILABLE = True
-            log.info(f"[IMPORT] CQG protobufs loaded from: {_path}")
-            break
-        except Exception as _e:
-            log.warning(f"[IMPORT] Failed from {_path}: {_e}")
-            if os.path.abspath(_path) in sys.path:
-                sys.path.remove(os.path.abspath(_path))
+
+# Try direct import first (works in PyInstaller bundle where packages are at _MEIPASS)
+for _try_path in [None, os.path.dirname(os.path.abspath(__file__))]:
+    if _try_path and _try_path not in sys.path:
+        sys.path.insert(0, _try_path)
+    try:
+        from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
+        from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
+        from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
+        from WebAPI.market_data_2_pb2 import (
+            MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
+        )
+        PROTOBUF_AVAILABLE = True
+        log.info(f"[IMPORT] CQG protobufs loaded successfully")
+        break
+    except ImportError:
+        if _try_path and _try_path in sys.path:
+            sys.path.remove(_try_path)
+
+# Fallback: try repo-relative paths from __file__
+if not PROTOBUF_AVAILABLE:
+    _reporoot = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for _path in [os.path.join(_reporoot, "proxy", "cqg"), os.path.join(_reporoot, "cqg_test")]:
+        if os.path.isdir(_path):
+            sys.path.insert(0, os.path.abspath(_path))
+            try:
+                from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
+                from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
+                from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
+                from WebAPI.market_data_2_pb2 import (
+                    MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
+                )
+                PROTOBUF_AVAILABLE = True
+                log.info(f"[IMPORT] CQG protobufs loaded from: {_path}")
+                break
+            except Exception as _e:
+                log.warning(f"[IMPORT] Failed from {_path}: {_e}")
+                if os.path.abspath(_path) in sys.path:
+                    sys.path.remove(os.path.abspath(_path))
 
 if not PROTOBUF_AVAILABLE:
     log.error("[!] CQG protobufs NOT found — patching and decoding will NOT work!")
@@ -201,8 +217,9 @@ class FrameBuffer:
 
 # ─── Protobuf decoders ──────────────────────────────────────────────────────────
 def log_client_msg(payload: bytes, mask_key: bytes):
-    """Decode and log a ClientMsg (client→CQG direction)."""
-    if not PROTOBUF_AVAILABLE: return
+    """Decode, log, and optionally patch a ClientMsg (client→CQG direction).
+    Returns re-serialized bytes if TimeBar timestamps were patched, else None."""
+    if not PROTOBUF_AVAILABLE: return None
     try:
         raw = bytearray(payload)
         for i in range(len(raw)): raw[i] ^= mask_key[i % 4]
@@ -227,14 +244,30 @@ def log_client_msg(payload: bytes, mask_key: bytes):
             log.info(f"  [C->S] MARKET_DATA_SUBSCRIBE: contract_id={req.contract_id} "
                      f"request_id={req.request_id} level={req.level}")
 
+        any_patched = False
         for req in msg.time_bar_requests:
             p = req.time_bar_parameters if req.HasField("time_bar_parameters") else None
             if p:
+                now = int(time.time())
+                orig_from = p.from_utc_time
+                orig_to = p.to_utc_time
+                from_too_large = orig_from > 2000000000
+                to_too_large = orig_to > 2000000000
+                if from_too_large or to_too_large:
+                    new_to = now + 7200
+                    new_from = now - 86400 * 7
+                    p.from_utc_time = new_from
+                    p.to_utc_time = new_to
+                    any_patched = True
+                    log.info(f"  [PATCH] Fixed TimeBar timestamps: "
+                             f"from={orig_from}->{new_from} to={orig_to}->{new_to} "
+                             f"(contract={p.contract_id} bar_unit={p.bar_unit}/{p.unit_number})")
                 log.info(f"  [C->S] TIME_BAR_REQUEST: request_id={req.request_id} "
                          f"contract_id={p.contract_id} bar_unit={p.bar_unit} "
                          f"unit_number={p.unit_number} "
                          f"from={p.from_utc_time} to={p.to_utc_time} "
-                         f"request_type={req.request_type}")
+                         f"request_type={req.request_type}" +
+                         (" [PATCHED]" if any_patched else ""))
             else:
                 log.info(f"  [C->S] TIME_BAR_REQUEST: request_id={req.request_id} (no params)")
 
@@ -252,6 +285,9 @@ def log_client_msg(payload: bytes, mask_key: bytes):
 
         for req in msg.order_requests:
             log.info(f"  [C->S] ORDER_REQUEST: id={req.request_id}")
+
+        if any_patched:
+            return bytes(msg.SerializeToString())
 
     except Exception as e:
         unmasked = bytearray(payload)
@@ -288,69 +324,6 @@ def build_pong_response(payload: bytes, mask_key: bytes):
         return None
 
 
-# ─── TimeBar interceptor ─────────────────────────────────────────────────────────
-def build_timebar_response(payload: bytes, mask_key: bytes, fin: int, opcode: int):
-    """Intercept TimeBarRequest and return realistic fake bars so chart doesn't sit on 'Building'."""
-    if not PROTOBUF_AVAILABLE:
-        return None
-    try:
-        raw = bytearray(payload)
-        for i in range(len(raw)): raw[i] ^= mask_key[i % 4]
-        msg = ClientMsg()
-        msg.ParseFromString(bytes(raw))
-
-        if not msg.time_bar_requests:
-            return None
-
-        req = msg.time_bar_requests[0]
-        p = req.time_bar_parameters if req.HasField("time_bar_parameters") else None
-        if not p:
-            return None
-
-        CQG_EPOCH_OFFSET = 946684800
-        from_sec = p.from_utc_time + CQG_EPOCH_OFFSET
-        to_sec = p.to_utc_time + CQG_EPOCH_OFFSET
-        if to_sec <= from_sec:
-            to_sec = from_sec + 86400
-
-        _unit_map = {0:1, 1:1, 2:60, 3:3600, 4:86400, 5:604800, 6:2592000, 7:31536000, 8:604800, 9:2592000, 10:31536000}
-        bar_span = _unit_map.get(p.bar_unit, 60) * max(p.unit_number, 1)
-        total_range = to_sec - from_sec
-        bars_needed = max(min(int(total_range / bar_span), 5000), 1)
-        bar_seconds = max(int(total_range / bars_needed), 1)
-
-        base_price = 1975000000
-        resp = ServerMsg()
-        report = resp.time_bar_reports.add()
-        report.request_id = req.request_id
-        report.status_code = 0
-        report.is_report_complete = True
-        report.reached_start_of_data = True
-        report.text_message = "OK"
-
-        for i in range(bars_needed):
-            bar_time = from_sec + i * bar_seconds
-            o = base_price + int((hash(f"o{i}") % 2000000) - 1000000)
-            h = o + int(hash(f"h{i}") % 1500000)
-            l = o - int(hash(f"l{i}") % 1500000)
-            c = l + int(hash(f"c{i}") % (h - l + 1))
-            v = (hash(f"v{i}") % 500) + 10
-            tb = report.time_bars.add()
-            tb.bar_utc_time = bar_time
-            tb.scaled_open_price = o
-            tb.scaled_high_price = h
-            tb.scaled_low_price = l
-            tb.scaled_close_price = c
-            tb.scaled_volume = v
-            base_price = base_price + (c - o)
-
-        log.info(f"  [PATCH] INTERCEPTED TimeBarRequest (contract={p.contract_id}, bars={bars_needed}, unit={p.bar_unit}/{p.unit_number}) — returning fake data (range={(to_sec-from_sec)/86400:.0f}d)")
-        return build_ws_frame(opcode, resp.SerializeToString(), fin=fin, mask=False)
-    except Exception as e:
-        log.error(f"  [PATCH] Failed to build TimeBar response: {e}")
-        return None
-
-
 # ─── Logon patcher ─────────────────────────────────────────────────────────────
 def patch_logon_protobuf(payload: bytes, mask_key: bytes, fin: int, opcode: int):
     raw = bytearray(payload)
@@ -361,14 +334,24 @@ def patch_logon_protobuf(payload: bytes, mask_key: bytes, fin: int, opcode: int)
         if msg.HasField("logon"):
             old_pl = msg.logon.private_label
             old_ci = msg.logon.client_app_id
+            old_un = msg.logon.user_name
+            old_pw = msg.logon.password
             msg.logon.private_label  = TARGET_PRIVATE_LABEL
             msg.logon.client_app_id  = TARGET_CLIENT_APP_ID
             if msg.logon.client_version:
                 msg.logon.client_version = TARGET_CLIENT_VERSION
+            if CQG_USERNAME:
+                msg.logon.user_name = CQG_USERNAME
+            if CQG_PASSWORD:
+                msg.logon.password = CQG_PASSWORD
             log.info("  [PATCH] *** LOGON INTERCEPTED AND PATCHED ***")
             log.info(f"  [PATCH] private_label : '{old_pl}' -> '{TARGET_PRIVATE_LABEL}'")
             log.info(f"  [PATCH] client_app_id : '{old_ci}' -> '{TARGET_CLIENT_APP_ID}'")
             log.info(f"  [PATCH] client_version: -> '{TARGET_CLIENT_VERSION}'")
+            if CQG_USERNAME:
+                log.info(f"  [PATCH] user_name    : '{old_un}' -> '{CQG_USERNAME}'")
+            if CQG_PASSWORD:
+                log.info(f"  [PATCH] password     : (patched)")
             return build_ws_frame(opcode, msg.SerializeToString(), fin=fin, mask=True)
     except Exception as e:
         log.error(f"  [PATCH] Failed to parse/patch logon: {e}")
@@ -404,18 +387,14 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
 
                 if opcode == 2 and masked:
                     if not is_historical:
-                        log_client_msg(payload, mask_key)
+                        tb_patched = log_client_msg(payload, mask_key)
                         pong_frame = build_pong_response(payload, mask_key)
                         if pong_frame:
                             client_w.write(pong_frame)
                             await client_w.drain()
-                        timebar_frame = build_timebar_response(payload, mask_key, fin, opcode)
-                        if timebar_frame:
-                            client_w.write(timebar_frame)
-                            await client_w.drain()
-                            continue
                         patched = patch_logon_protobuf(payload, mask_key, fin, opcode)
-                        cqg_w.write(patched if patched else raw_frame)
+                        send_bytes = tb_patched if tb_patched else (patched if patched else raw_frame)
+                        cqg_w.write(send_bytes)
                     else:
                         cqg_w.write(raw_frame)
                 else:
@@ -793,8 +772,9 @@ async def handle(client_r, client_w):
     log.info(f"[-] Disconnected {peer}")
 
 
-# ─── Main ───────────────────────────────────────────────────────────────────────
-async def main():
+# ─── Server factory ──────────────────────────────────────────────────────────────
+async def create_server():
+    """Create and return the MITM proxy server. Does not start serving."""
     global client_ctx
     ensure_ca()
 
@@ -812,6 +792,11 @@ async def main():
     log.info(f"[*] Full log: {LOGFILE}")
     log.info("=" * 60)
 
+    return server
+
+
+async def main():
+    server = await create_server()
     async with server:
         await server.serve_forever()
 
