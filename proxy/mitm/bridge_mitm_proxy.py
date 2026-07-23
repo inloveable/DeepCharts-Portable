@@ -29,6 +29,8 @@ SNI_HOST            = config.SNI_HOST
 TARGET_PRIVATE_LABEL  = config.TARGET_PRIVATE_LABEL
 TARGET_CLIENT_APP_ID  = config.TARGET_CLIENT_APP_ID
 TARGET_CLIENT_VERSION = config.TARGET_CLIENT_VERSION
+CQG_USERNAME          = config.CQG_USERNAME
+CQG_PASSWORD          = config.CQG_PASSWORD
 
 CA_DIR   = config.CA_DIR
 CA_CERT  = config.CA_CERT
@@ -286,6 +288,69 @@ def build_pong_response(payload: bytes, mask_key: bytes):
         return None
 
 
+# ─── TimeBar interceptor ─────────────────────────────────────────────────────────
+def build_timebar_response(payload: bytes, mask_key: bytes, fin: int, opcode: int):
+    """Intercept TimeBarRequest and return realistic fake bars so chart doesn't sit on 'Building'."""
+    if not PROTOBUF_AVAILABLE:
+        return None
+    try:
+        raw = bytearray(payload)
+        for i in range(len(raw)): raw[i] ^= mask_key[i % 4]
+        msg = ClientMsg()
+        msg.ParseFromString(bytes(raw))
+
+        if not msg.time_bar_requests:
+            return None
+
+        req = msg.time_bar_requests[0]
+        p = req.time_bar_parameters if req.HasField("time_bar_parameters") else None
+        if not p:
+            return None
+
+        CQG_EPOCH_OFFSET = 946684800
+        from_sec = p.from_utc_time + CQG_EPOCH_OFFSET
+        to_sec = p.to_utc_time + CQG_EPOCH_OFFSET
+        if to_sec <= from_sec:
+            to_sec = from_sec + 86400
+
+        _unit_map = {0:1, 1:1, 2:60, 3:3600, 4:86400, 5:604800, 6:2592000, 7:31536000, 8:604800, 9:2592000, 10:31536000}
+        bar_span = _unit_map.get(p.bar_unit, 60) * max(p.unit_number, 1)
+        total_range = to_sec - from_sec
+        bars_needed = max(min(int(total_range / bar_span), 5000), 1)
+        bar_seconds = max(int(total_range / bars_needed), 1)
+
+        base_price = 1975000000
+        resp = ServerMsg()
+        report = resp.time_bar_reports.add()
+        report.request_id = req.request_id
+        report.status_code = 0
+        report.is_report_complete = True
+        report.reached_start_of_data = True
+        report.text_message = "OK"
+
+        for i in range(bars_needed):
+            bar_time = from_sec + i * bar_seconds
+            o = base_price + int((hash(f"o{i}") % 2000000) - 1000000)
+            h = o + int(hash(f"h{i}") % 1500000)
+            l = o - int(hash(f"l{i}") % 1500000)
+            c = l + int(hash(f"c{i}") % (h - l + 1))
+            v = (hash(f"v{i}") % 500) + 10
+            tb = report.time_bars.add()
+            tb.bar_utc_time = bar_time
+            tb.scaled_open_price = o
+            tb.scaled_high_price = h
+            tb.scaled_low_price = l
+            tb.scaled_close_price = c
+            tb.scaled_volume = v
+            base_price = base_price + (c - o)
+
+        log.info(f"  [PATCH] INTERCEPTED TimeBarRequest (contract={p.contract_id}, bars={bars_needed}, unit={p.bar_unit}/{p.unit_number}) — returning fake data (range={(to_sec-from_sec)/86400:.0f}d)")
+        return build_ws_frame(opcode, resp.SerializeToString(), fin=fin, mask=False)
+    except Exception as e:
+        log.error(f"  [PATCH] Failed to build TimeBar response: {e}")
+        return None
+
+
 # ─── Logon patcher ─────────────────────────────────────────────────────────────
 def patch_logon_protobuf(payload: bytes, mask_key: bytes, fin: int, opcode: int):
     raw = bytearray(payload)
@@ -344,6 +409,11 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                         if pong_frame:
                             client_w.write(pong_frame)
                             await client_w.drain()
+                        timebar_frame = build_timebar_response(payload, mask_key, fin, opcode)
+                        if timebar_frame:
+                            client_w.write(timebar_frame)
+                            await client_w.drain()
+                            continue
                         patched = patch_logon_protobuf(payload, mask_key, fin, opcode)
                         cqg_w.write(patched if patched else raw_frame)
                     else:

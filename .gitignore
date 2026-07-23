@@ -57,6 +57,13 @@ src/Launcher/obj/
 DeepChartsProxy.spec
 *.netmodule
 
+# === Launcher build ===
+launcher/*.csproj
+launcher/*.exe
+
+# === Credentials ===
+creds.dat
+
 # === Misc ===
 *.zip
 *.tmp
