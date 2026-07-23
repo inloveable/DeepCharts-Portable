@@ -1,9 +1,20 @@
 import os
 
-
-
+# ─── Load .env file ────────────────────────────────────────────────────────────
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+
+dotenv_path = os.path.join(SCRIPT_DIR, ".env")
+if os.path.isfile(dotenv_path):
+    with open(dotenv_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key, val = key.strip(), val.strip().strip("\"'")
+            if key not in os.environ:
+                os.environ[key] = val
 
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "DEBUG")
 
@@ -66,6 +77,11 @@ ADDITIONAL_SNI = os.environ.get("ADDITIONAL_SNI", "api.cqg.com")
 TARGET_PRIVATE_LABEL = os.environ.get("TARGET_PRIVATE_LABEL", "AMPConnect")
 TARGET_CLIENT_APP_ID = os.environ.get("TARGET_CLIENT_APP_ID", "AMPConnect")
 TARGET_CLIENT_VERSION = os.environ.get("TARGET_CLIENT_VERSION", "7.0.238")
+
+# CQG login credentials - the bridge uses demo18040 by default which may expire.
+# Set these env vars to use your own CQG demo/real account credentials.
+CQG_USERNAME = os.environ.get("CQG_USERNAME", "")
+CQG_PASSWORD = os.environ.get("CQG_PASSWORD", "")
 
 CA_DIR = os.environ.get("CA_DIR", os.path.join(REPO_ROOT, "certs", "mitm_ca"))
 CA_CERT = os.environ.get("CA_CERT", os.path.join(CA_DIR, "ca.pem"))

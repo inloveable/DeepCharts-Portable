@@ -204,7 +204,8 @@ async def process_request(connection, request):
     return None  # None = continue with normal WebSocket handshake
 
 
-async def main():
+async def create_server():
+    """Create and return the Vol Hist WebSocket server. Does not start serving."""
     log.info("=" * 60)
     log.info(f"[*] Volumetrica Historical Mock Server on ws://{config.VOL_HIST_HOST}:{config.VOL_HIST_PORT}")
     log.info(f"[*] Full log: {LOG_FILE}")
@@ -215,7 +216,7 @@ async def main():
 
     logging.getLogger("websockets.server").setLevel(logging.WARNING)
 
-    async with websockets.serve(
+    server = await websockets.serve(
         handle_client,
         config.VOL_HIST_HOST,
         config.VOL_HIST_PORT,
@@ -223,7 +224,13 @@ async def main():
         ping_interval=10,
         ping_timeout=5,
         close_timeout=30,
-    ):
+    )
+    return server
+
+
+async def main():
+    server = await create_server()
+    async with server:
         await asyncio.Future()
 
 

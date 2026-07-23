@@ -48,6 +48,14 @@ Desktop.ini
 .DS_Store
 
 # === Build artifacts ===
+output/
+installer/payload/
+build/
+src/proxy/dist/
+src/Launcher/bin/
+src/Launcher/obj/
+DeepChartsProxy.spec
+*.netmodule
 
 # === Misc ===
 *.zip

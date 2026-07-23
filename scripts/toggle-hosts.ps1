@@ -1,9 +1,8 @@
-# Always use 127.0.0.1 — works on any network, no IP detection needed
-$ip = "127.0.0.1"
-Write-Host ""
-Write-Host "Using: $ip (always localhost)" -ForegroundColor Cyan
-Write-Host ""
+param(
+    [switch]$Remove
+)
 
+$ip = "127.0.0.1"
 $entries = @(
     "demoapi.cqg.com",
     "api.cqg.com",
@@ -12,38 +11,51 @@ $entries = @(
 )
 $hostsPath = Join-Path $env:SYSTEMROOT 'System32\drivers\etc\hosts'
 $lines = @(Get-Content $hostsPath -Encoding ASCII)
-$added = 0; $removed = 0
 
-foreach ($hostname in $entries) {
-    # Find ALL lines mentioning this hostname (any IP)
-    $existingLines = @($lines | Where-Object { $_ -match "\s+$hostname\s*$" -or $_ -match "\s+$hostname$" })
-    $correctEntry = "$ip $hostname"
-
-    if ($existingLines.Count -gt 0) {
-        # Check if any are wrong IP or duplicate
-        $wrongIp = $existingLines | Where-Object { $_.Trim() -ne $correctEntry }
-        if ($wrongIp) {
-            # Remove all entries for this hostname, add correct one
-            $lines = @($lines | Where-Object { $_ -notmatch "\s+$hostname\s*$" -and $_ -notmatch "\s+$hostname$" })
-            $lines += $correctEntry
-            Write-Host "  [FIXED] $hostname -> $correctEntry" -ForegroundColor Green
-            $removed++
-            $added++
-        } else {
-            Write-Host "  [EXISTS] $correctEntry" -ForegroundColor DarkGray
-        }
-    } else {
-        $lines += $correctEntry
-        Write-Host "  [ADDED] $correctEntry" -ForegroundColor Green
-        $added++
-    }
+# Match pattern: whitespace + escaped hostname + end/whitespace/comment
+# [regex]::Escape ensures dots in hostnames match literal dots only
+function MatchEntry([string]$line, [string]$escaped) {
+    return $line -match "\s+$escaped($|\s|#)"
 }
 
-$lines | Out-File $hostsPath -Encoding ascii -Force
-Write-Host ""
-Write-Host "Done: $added added, $removed fixed." -ForegroundColor Cyan
+if ($Remove) {
+    $count = 0
+    foreach ($hostname in $entries) {
+        $escaped = [regex]::Escape($hostname)
+        $before = $lines.Count
+        $lines = @($lines | Where-Object { -not (MatchEntry $_ $escaped) })
+        $count += ($before - $lines.Count)
+    }
+    $lines | Out-File $hostsPath -Encoding ascii -Force
+    & ipconfig /flushdns 2>&1 | Out-Null
+    Write-Host "Removed $count host entries. DNS cache flushed. Direct mode restored." -ForegroundColor Cyan
+} else {
+    $added = 0; $fixed = 0
+    foreach ($hostname in $entries) {
+        $escaped = [regex]::Escape($hostname)
+        $correctEntry = "$ip $hostname"
+        # Skip commented lines — only count active entries
+        $existingLines = @($lines | Where-Object { $_ -notmatch '^\s*#' -and (MatchEntry $_ $escaped) })
+        if ($existingLines.Count -gt 0) {
+            $wrongIp = $existingLines | Where-Object { $_.Trim() -ne $correctEntry }
+            if ($wrongIp) {
+                $lines = @($lines | Where-Object { -not (MatchEntry $_ $escaped) })
+                $lines += $correctEntry
+                Write-Host "  [FIXED] $hostname -> $correctEntry" -ForegroundColor Green
+                $fixed++
+                $added++
+            } else {
+                Write-Host "  [EXISTS] $correctEntry" -ForegroundColor DarkGray
+            }
+        } else {
+            $lines += $correctEntry
+            Write-Host "  [ADDED] $correctEntry" -ForegroundColor Green
+            $added++
+        }
+    }
+    $lines | Out-File $hostsPath -Encoding ascii -Force
+    Write-Host "Done: $added added, $fixed fixed." -ForegroundColor Cyan
+}
 
-# Show current hosts state
-Write-Host ""
 Write-Host "Current hosts file entries:" -ForegroundColor DarkGray
 Get-Content $hostsPath -Encoding ASCII | Where-Object { $_ -match 'cqg\.com|deepcharts\.com' } | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }

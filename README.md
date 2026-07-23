@@ -1,220 +1,141 @@
 # DeepCharts Portable
 
-A self-contained, portable DeepCharts trading environment with a CQG MITM proxy, one-click launcher, and all templates/workspaces/indicators bundled. Clone → install → launch. One click, everything starts, no console windows.
+A self-contained, portable DeepCharts trading environment. Clone → build → one signed installer → double-click `DeepChartsLauncher.exe` → everything starts. No console windows, no Python installs, no manual scripting.
 
-## Quick Start (New PC)
-
-### Prerequisites
-
-| Requirement | Check | Install if missing |
-|-------------|-------|--------------------|
-| **Windows 10/11** | `echo %OS%` → `Windows_NT` | N/A |
-| **Admin access** | `net session` | Only needed for one-time install |
-
-Python 3 and Git are **auto-installed** by the installer if missing.
-
-.NET Framework 4.8 is already installed on all Windows 10/11 systems.
-
-### Step 1: Clone and Install
-
-Open PowerShell as Administrator, then run:
+## Quick Start
 
 ```powershell
-cd "$env:USERPROFILE\Documents"
-git clone https://github.com/sires11017/DeepCharts-Portable.git DeepCharts
-cd DeepCharts
-.\scripts\install.ps1
+git clone https://github.com/sires11017/DeepCharts-Portable.git
+cd DeepCharts-Portable
+.\build.ps1                    # builds launcher + proxy + installer
 ```
 
-> **No Python or Git?** Install Git first from [git-scm.com](https://git-scm.com/download/win), then run the 3 commands above. The installer will auto-install Python 3 for you.
+Run the signed installer from `output\` → Next → Next → Finish → launch from Start Menu.
 
-What `install.ps1` does (one-time, requires Admin):
-1. Auto-installs Git and Python 3 if missing
-2. Verifies Python 3 and .NET 4.8
-2. Generates CA certificates in `certs/mitm_ca/`
-3. Adds hosts file entries for CQG domains (127.0.0.1)
-4. Installs Python dependencies (cryptography, websockets, protobuf)
-5. Compiles the launcher from C# source
-6. Copies templates to `Documents\Deepchart\`
-7. Installs auto-start on boot via Windows Startup folder
-8. Adds Windows Defender exclusions
-9. Creates desktop shortcut
+## What You Get
 
-### Step 2: Launch
+| Component | Source | Purpose |
+|-----------|--------|---------|
+| `DeepChartsLauncher.exe` | `src/Launcher/*.cs` (C# .NET 8.0) | One-click tray launcher — credential dialog, spawns all children, Job Object kill-on-close, heartbeat, crash logging, update check |
+| `DeepChartsProxy.exe` | `src/proxy/entrypoint.py` + `proxy/mitm/*.py` (PyInstaller) | Combined MITM proxy (port 443) + Vol Hist mock server (port 12010). Handles TLS interception, credential patching, BBA quote injection, historical data mocking |
+| `Deepchart.Core.exe` | Closed-source third-party binary | Patched Deepchart trading platform |
+| `VolumetricaBridge.exe` | Closed-source third-party binary | CQG protocol bridge |
 
-Close the Administrator window. Then either:
-- **Double-click** `Deepchart.exe` at the repo root
-- **Use the desktop shortcut** created by install
-- **Pin to taskbar**: right-click `Deepchart.exe` → Pin to taskbar
+### Closed-source components
 
-Everything starts automatically — proxy, bridge, Deepchart. No console windows.
+This repository includes compiled binaries (`app/Deepchart.Core.exe`, `app/bridge/VolumetricaBridge.exe`, and their supporting DLLs) that are the property of their respective owners. These are redistributed here as part of a self-contained portable environment. No source code, modification, or reverse engineering of these binaries is provided.
 
-### Step 3: Connect in Deepchart
-
-1. Open Deepchart
-2. Go to Connections → Add New
-3. Select CQG
-4. Enable "Use Demo Credentials"
-5. Enter your AMP/CQG demo credentials
-6. Click Connect
-
-### Troubleshooting
-
-| Problem | Fix |
-|---------|-----|
-| Port 443 permission denied | Run PowerShell as Admin |
-| Python not found | Reinstall with "Add to PATH" checked |
-| No module named... | `pip install -r proxy\mitm\requirements.txt` |
-| No data after connect | `.\scripts\toggle-hosts.ps1` as Admin |
-| Port 443 occupied by iphlpsvc | `net stop iphlpsvc` |
-| Deepchart won't start | Kill all: `Get-Process python,Deepchart,Volumetrica* \| Stop-Process -Force` then double-click `Deepchart.exe` |
-| "System file is not specific" | You're running `app\Deepchart.Core.exe` directly. Use `Deepchart.exe` at repo root instead. |
-| Bridge not listening on ports 1100-1103 | Check `app\bridge\mscorlib.XmlSerializers.dll` exists and bridge config has `xmlSerializerUseReflection` |
-| Need to use MotiveWave/QuantTower | Run `.\scripts\toggle-hosts.ps1` to remove hosts entries. Run again to re-add for Deepchart. |
-
-Run `.\scripts\diagnose.ps1` to get a full diagnostic report.
-
----
-
-## How It Works
+## Architecture
 
 ```
-Deepchart.exe ──▶ VolumetricaBridge.exe ──▶ Bridge MITM Proxy ──▶ CQG Servers
-                         │
-                         └──▶ Volumetrica Historical Mock Server
+DeepChartsLauncher.exe
+  ├── spawns → DeepChartsProxy.exe (MITM on 443 + Vol Hist on 12010)
+  ├── spawns → VolumetricaBridge.exe (CQG bridge via proxy)
+  └── spawns → Deepchart.Core.exe (trading UI)
 ```
 
-1. **Launcher** (`Deepchart.exe`) — Checks proxy ports, starts VolumetricaBridge + Deepchart.Core.exe. No console window.
+All children are assigned to a Windows Job Object — if the launcher exits, every child dies. Single-instance mutex prevents duplicate sessions. Heartbeat file at `%LOCALAPPDATA%\DeepCharts\heartbeat.txt` for stale-session detection.
 
-2. **`proxy/mitm/bridge_mitm_proxy.py`** — Intercepts Bridge↔CQG WebSocket. Patches logon credentials to `AMPConnect`. Injects synthetic BBA quotes.
+Credentials stored in Windows Credential Manager (CredWrite/CredRead) and passed to the proxy via `CQG_USERNAME`/`CQG_PASSWORD` environment variables. No plaintext credential files.
 
-3. **`proxy/mitm/vol_hist_server.py`** — Mock historical data server. Responds with compressed protobuf keepalives.
+### TLS Interception & Hosts Modification Notice
 
-4. **`proxy/cqg/`** — CQG WebAPI protobuf definitions, generated Python code, test scripts.
+The proxy performs TLS man-in-the-middle interception of the Bridge↔CQG WebSocket connection. This requires:
 
-## Repo Structure
+1. **CA certificate installation** — a locally-generated self-signed root CA is installed to the Windows Trusted Root store. This cert is generated per-machine and never shared or transmitted.
+2. **Hosts file modification** — the installer adds entries to `%SYSTEMROOT%\System32\drivers\etc\hosts` redirecting `demoapi.cqg.com`, `api.cqg.com`, `depth-it.historical.deepcharts.com`, and `data-b.historical.deepcharts.com` to `127.0.0.1`. This routes traffic through the local proxy instead of reaching the real upstream servers.
+
+Both modifications are automatically applied by the installer and reverted on uninstall. By using this software, you are modifying your system's certificate trust store and network routing configuration for the purpose of local TLS interception.
+
+## Repository Structure
 
 ```
 DeepCharts-Portable/
-├── Deepchart.exe              # Launcher (double-click to run)
-├── AGENTS.md                  # AI assistant setup guide
-├── README.md
-├── app/                       # Runtime binaries
-│   ├── Deepchart.Core.exe     # Patched Deepchart
-│   ├── BridgeWrapper.exe      # Dialog auto-dismiss wrapper
-│   ├── bridge/                # VolumetricaBridge + DLLs
-│   │   └── mscorlib.XmlSerializers.dll  # Stub for bridge init
-│   ├── Default/               # Symbol DB, exchanges
-│   ├── Sounds/                # Voice + alert sounds
-│   └── de/es/it/zh/           # Localization
-├── userdata/                  # Templates, workspaces, settings
-│   ├── Workspace/             # Saved chart workspaces
-│   ├── Template/              # Chart templates
-│   ├── Indicator Template/    # Indicator presets
-│   ├── Settings/              # General + symbol configs
-│   └── Alert Sound/           # Alert WAVs
+├── src/
+│   ├── Launcher/               # C# source (DeepChartsLauncher.exe)
+│   │   ├── Program.cs          # Entry point, credential dialog, child process startup
+│   │   ├── Logger.cs           # Rolling log at %LOCALAPPDATA%\DeepCharts\logs\
+│   │   ├── NativeMethods.cs    # P/Invoke: Job Object, Mutex, Credential Manager
+│   │   ├── ProcessManager.cs   # Process lifecycle, heartbeat, crash logging
+│   │   ├── TrayIcon.cs         # System tray, update check, exit
+│   │   └── CredentialManager.cs# CredWrite/CredRead with DPAPI fallback
+│   └── proxy/
+│       ├── entrypoint.py       # Combined proxy entry point
+│       └── build_proxy.ps1     # PyInstaller build script
 ├── proxy/
-│   ├── mitm/                  # MITM proxy + vol_hist server
-│   └── cqg/                   # CQG protobuf definitions + tests
-├── certs/mitm_ca/             # TLS certificates (generated)
-├── launcher/                  # C# source code
-│   ├── Launcher.cs            # Main launcher
-│   └── BridgeWrapper.cs       # Dialog auto-dismiss
+│   ├── mitm/                   # Python MITM proxy + vol_hist server
+│   │   ├── bridge_mitm_proxy.py
+│   │   ├── vol_hist_server.py
+│   │   └── config.py           # Central config (env-var overridable)
+│   └── cqg/                    # CQG protobuf Python definitions
+├── app/                        # Runtime binaries (Core + Bridge + DLLs)
+├── installer/
+│   ├── build.ps1               # Full installer build (launcher + proxy + payload)
+│   ├── DeepCharts.iss          # Inno Setup script
+│   └── signing-config.md       # Azure Trusted Signing setup
+├── certs/mitm_ca/              # TLS certificates (generated per-machine)
 ├── scripts/
-│   ├── install.ps1            # One-time admin setup
-│   ├── start-deepcharts.ps1   # Full startup chain
-│   ├── startup.bat            # Boot auto-start
-│   ├── find-python.ps1        # Shared Python detection
-│   ├── proxy_service.ps1      # Background service
-│   ├── build_launcher.ps1     # Compile launcher
-│   ├── diagnose.ps1           # Full diagnostic
-│   ├── serializer.il          # IL stub for XmlSerializers
-│   └── toggle-hosts.ps1       # Toggle CQG hosts entries
-└── docs/
+│   └── toggle-hosts.ps1        # Toggle CQG hosts entries for troubleshooting
+├── userdata/                   # Templates, workspaces, settings
+├── build.ps1                   # Root build orchestrator
+└── docs/                       # Implementation plans, signing docs
+```
+
+## Build
+
+Requires: .NET SDK 8.0, Python 3.14+, Inno Setup 6 (for installer).
+
+```powershell
+.\build.ps1                     # Full build: launcher → proxy → installer
+```
+
+Individual component builds:
+
+```powershell
+dotnet build src\Launcher\DeepChartsLauncher.csproj -c Release
+.\src\proxy\build_proxy.ps1
 ```
 
 ## Configuration
 
-All settings in `proxy/mitm/config.py`, overridable via environment variables:
+All proxy settings in `proxy/mitm/config.py`, overridable via environment variables.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `VOL_HIST_PORT` | `12010` | Historical mock server port |
-| `BRIDGE_PROXY_PORT` | `443` | Bridge MITM proxy port |
-| `REAL_CQG_HOST` | `208.48.16.22` | Real CQG upstream IP |
-| `SNI_HOST` | `demoapi.cqg.com` | SNI hostname |
-| `TARGET_PRIVATE_LABEL` | `AMPConnect` | Patched logon label |
+| `CQG_USERNAME` | `""` | CQG login (set by launcher from Credential Manager) |
+| `CQG_PASSWORD` | `""` | CQG password (set by launcher from Credential Manager) |
 | `LOG_LEVEL` | `DEBUG` | Logging verbosity |
-
-## Toggling Between Deepchart and Other Platforms
-
-If you use MotiveWave or QuantTower with CQG:
-
-```powershell
-# Remove hosts entries (use MW/QT normally)
-.\scripts\toggle-hosts.ps1    # Run as Admin
-
-# Re-add hosts entries (use Deepchart again)
-.\scripts\toggle-hosts.ps1    # Run as Admin
-```
-
-## Manual Server Start (without launcher)
-
-```powershell
-# Start proxy (admin)
-python proxy\mitm\bridge_mitm_proxy.py
-python proxy\mitm\vol_hist_server.py
-
-# Start app
-app\bridge\VolumetricaBridge.exe
-app\Deepchart.Core.exe
-```
-
-## Recompile Launcher
-
-If you modify `launcher/Launcher.cs` or `launcher/BridgeWrapper.cs`:
-
-```powershell
-.\scripts\build_launcher.ps1
-```
-
-Output: `Deepchart.exe` at repo root, `app\BridgeWrapper.exe`.
+| `BRIDGE_PROXY_PORT` | `443` | MITM proxy port |
+| `SNI_HOST` | `demoapi.cqg.com` | Upstream CQG SNI |
 
 ## Logs
 
-- `logs/bridge_mitm_YYYYMMDD_HHMMSS.log` — Full protobuf trace
-- `logs/vol_hist_YYYYMMDD_HHMMSS.log` — Historical server activity
-- `logs/launcher.log` — Launcher startup trace
-- `%APPDATA%\DeepCharts\bridge_wrapper.log` — BridgeWrapper dialog dismissals
+- `%LOCALAPPDATA%\DeepCharts\logs\deepcharts.log` — Launcher activity
+- `%LOCALAPPDATA%\DeepCharts\logs\bridge_mitm_*.log` — Full protobuf trace
+- `%LOCALAPPDATA%\DeepCharts\logs\vol_hist_*.log` — Historical server activity
 
-## File Reference
+## First-Run Credential Dialog
 
-| File | Purpose |
-|------|---------|
-| `Deepchart.exe` | Launcher — starts everything, no console |
-| `app/Deepchart.Core.exe` | Patched Deepchart core |
-| `app/BridgeWrapper.exe` | Auto-dismisses .NET error dialogs |
-| `app/bridge/VolumetricaBridge.exe` | Patched VolumetricaBridge |
-| `app/bridge/VolumetricaBridge.exe.config` | Bridge config (xmlSerializerUseReflection) |
-| `app/Deepchart.Core.exe.config` | Core config (bypassTrustedAppStrongNames) |
-| `proxy/mitm/bridge_mitm_proxy.py` | MITM proxy — intercepts Bridge↔CQG |
-| `proxy/mitm/vol_hist_server.py` | Mock historical data server |
-| `proxy/mitm/config.py` | Central config (env-var overridable) |
-| `proxy/cqg/WebAPI/` | CQG protobuf Python definitions |
-| `proxy/cqg/proto/` | CQG .proto files + protoc.exe |
-| `certs/mitm_ca/` | TLS certificates (generated at install) |
-| `launcher/Launcher.cs` | C# launcher source |
-| `launcher/BridgeWrapper.cs` | C# wrapper source |
-| `scripts/install.ps1` | One-time admin setup |
-| `scripts/start-deepcharts.ps1` | Full startup chain |
-| `scripts/startup.bat` | Boot auto-start entry point |
-| `scripts/find-python.ps1` | Shared Python detection |
-| `scripts/diagnose.ps1` | Full diagnostic report |
-| `scripts/proxy_service.ps1` | Background proxy service |
-| `scripts/toggle-hosts.ps1` | Toggle CQG hosts entries |
-| `scripts/serializer.il` | IL stub for generating XmlSerializers DLL |
-| `userdata/` | Templates, workspaces, settings, sounds |
+On first launch, a dialog prompts for CQG username/password. These are stored via Windows Credential Manager (CredWrite). Subsequent launches read from Credential Manager automatically. The launcher sets `CQG_USERNAME` and `CQG_PASSWORD` environment variables for the proxy child process.
+
+## Code Signing
+
+For production deployment, configure Azure Trusted Signing (see `installer/signing-config.md`). Build with:
+
+```powershell
+.\installer\build.ps1 -Sign -CertPath <cert.pfx> -CertPassword <password>
+```
+
+The root `build.ps1` also contains a `Sign-File` function for CI/CD integration.
+
+## Production Readiness
+
+Before publishing to end users, complete these checks:
+
+- **EDR/AV testing** — The installer installs a CA cert and modifies the hosts file to redirect CQG domains to localhost. This combination is heuristically suspicious beyond what code signing solves. Test on machines with real EDR (CrowdStrike, Defender for Endpoint, SentinelOne) — not just consumer Windows Defender.
+- **Clean VM full walkthrough** — Run the signed installer on a fresh Windows VM with no pre-installed .NET, Python, or repo checkout. Verify: .NET Runtime installer triggers correctly, CA cert is trusted, hosts entries are applied, app launches without console windows. **Critically, check the proxy log at `%LOCALAPPDATA%\DeepCharts\logs\bridge_mitm_*.log` for the line `[COMBINED] CQG_USERNAME=set` — this confirms the credential handoff worked through the real install tree, which the manual staging test at `%TEMP%` did not exercise.**
+- **GitHub release + update check** — Publish the installer to GitHub Releases so the tray icon's update-check resolves instead of returning 404.
 
 ## Disclaimer
 
-For educational and testing purposes only. Use with your own CQG demo account.
+For educational and testing purposes only. Use with your own CQG demo account. The proxy intercepts TLS traffic and modifies the hosts file to redirect CQG/DeepCharts domains to localhost. See "TLS Interception & Hosts Modification Notice" above.
