@@ -73,3 +73,14 @@ archive/
 # === PyInstaller specs / build artifacts ===
 *.spec
 proxy/DeepCharts*.exe
+
+# === App binaries (large, tracked via LFS or downloaded at build time) ===
+app/**/*.exe
+app/**/*.dll
+app/**/*.config
+app/**/*.ex4
+app/**/*.ex5
+app/**/*.mp4
+app/**/*.png
+app/**/*.ico
+app/**/*.wav
