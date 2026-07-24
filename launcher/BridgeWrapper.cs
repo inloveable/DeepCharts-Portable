@@ -74,7 +74,7 @@ class BridgeWrapper {
         string logPath = null;
         try {
             string logDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "DeepCharts");
             Directory.CreateDirectory(logDir);
             logPath = Path.Combine(logDir, "bridge_wrapper.log");

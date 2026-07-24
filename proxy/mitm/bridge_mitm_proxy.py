@@ -60,25 +60,29 @@ CA_CERT  = config.CA_CERT
 CA_KEY   = config.CA_KEY
 CERT     = config.CERT
 KEY      = config.KEY_ENV
-os.makedirs(config.LOG_DIR, exist_ok=True)
-LOGFILE  = os.path.join(config.LOG_DIR, f"bridge_mitm_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.log")
-
-# ─── Logging ───────────────────────────────────────────────────────────────────
-log_level = getattr(logging, config.LOG_LEVEL.upper(), logging.DEBUG)
-_file_handler   = logging.FileHandler(LOGFILE, encoding="utf-8")
-_file_handler.setLevel(logging.DEBUG)
-_stream_handler = logging.StreamHandler(sys.stdout)
-_stream_handler.setLevel(logging.INFO)
-
-_fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
-_file_handler.setFormatter(_fmt)
-_stream_handler.setFormatter(_fmt)
 
 log = logging.getLogger("bridge-mitm")
-log.setLevel(log_level)
-log.addHandler(_file_handler)
-log.addHandler(_stream_handler)
-log.propagate = False
+
+def setup_logging():
+    """Initialize logging at runtime (not import time)."""
+    os.makedirs(config.LOG_DIR, exist_ok=True)
+    LOGFILE = os.path.join(config.LOG_DIR, f"bridge_mitm_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.log")
+
+    log_level = getattr(logging, config.LOG_LEVEL.upper(), logging.DEBUG)
+    _file_handler = logging.FileHandler(LOGFILE, encoding="utf-8")
+    _file_handler.setLevel(logging.DEBUG)
+    _stream_handler = logging.StreamHandler(sys.stdout)
+    _stream_handler.setLevel(logging.INFO)
+
+    _fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+    _file_handler.setFormatter(_fmt)
+    _stream_handler.setFormatter(_fmt)
+
+    log.setLevel(log_level)
+    log.addHandler(_file_handler)
+    log.addHandler(_stream_handler)
+    log.propagate = False
+    return LOGFILE
 
 # ─── Protobuf imports ──────────────────────────────────────────────────────────
 PROTOBUF_AVAILABLE = False
@@ -704,6 +708,7 @@ async def handle(client_r, client_w):
 async def create_server():
     """Create and return the MITM proxy server. Does not start serving."""
     global client_ctx
+    LOGFILE = setup_logging()
     ensure_ca()
 
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

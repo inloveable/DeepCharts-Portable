@@ -36,12 +36,12 @@ class MainForm : Form
     string DataDir;
     string PythonExe;
     bool IsNewVersion;
+    int ProxyPort;
+    int HistPort;
     Process ProxyProc;
     Process HistProc;
     Process BridgeProc;
     Process AppProc;
-    int AppRestartCount;
-    bool AppManuallyLaunched;
     System.Windows.Forms.Timer HealthTimer;
     System.Windows.Forms.Timer LogTimer;
     TextBox TxtLog;
@@ -69,6 +69,12 @@ class MainForm : Form
             "DeepCharts");
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
+
+        // Port configuration (can be overridden via environment variables)
+        int p;
+        ProxyPort = int.TryParse(Environment.GetEnvironmentVariable("BRIDGE_PROXY_PORT"), out p) ? p : 443;
+        int h;
+        HistPort = int.TryParse(Environment.GetEnvironmentVariable("BRIDGE_LOCAL_MOCK_PORT"), out h) ? h : 12010;
 
         this.Text = "DeepCharts Portable";
         this.Size = new Size(720, 540);
@@ -459,7 +465,7 @@ class MainForm : Form
                     }
                     return;
                 }
-                Log("[START] HistServer OK — port 12010 listening: " + IsPortOpen(12010));
+                Log("[START] HistServer OK — port " + HistPort + " listening: " + IsPortOpen(HistPort));
 
                 Log("[START] Proxy bundle: " + proxyBundle);
                 ProxyProc = StartHidden(proxyBundle, "", Path.GetDirectoryName(proxyBundle));
@@ -481,7 +487,7 @@ class MainForm : Form
                     }
                     return;
                 }
-                Log("[START] Proxy OK — port 443 listening: " + IsPortOpen(443));
+                Log("[START] Proxy OK — port " + ProxyPort + " listening: " + IsPortOpen(ProxyPort));
             }
             else
             {
@@ -507,18 +513,15 @@ class MainForm : Form
             string bridgeExe = Path.Combine(appDir, "bridge", "VolumetricaBridge.exe");
             string wrapperExe = Path.Combine(appDir, "BridgeWrapper.exe");
 
-            if (File.Exists(newApp))
+if (File.Exists(newApp))
             {
-                Log("[START] v15.6.7 mode — launching " + newApp);
+                Log("[START] v15.6.7 mode - launching " + newApp);
                 Log("[START] Working dir: " + appDir);
-                AppRestartCount = 0;
-                AppManuallyLaunched = true;
                 LaunchApp(newApp, appDir);
             }
             else if (File.Exists(oldApp))
             {
-                Log("[START] Legacy mode — starting bridge + Core");
-                AppManuallyLaunched = true;
+                Log("[START] Legacy mode - starting bridge + Core");
                 if (File.Exists(bridgeExe))
                 {
                     string wd = Path.Combine(appDir, "bridge");
@@ -545,7 +548,6 @@ class MainForm : Form
             }
 
             Running = true;
-            AppRestartCount = 0;
             this.BeginInvoke((MethodInvoker)delegate
             {
                 BtnStart.Enabled = false;
@@ -688,7 +690,6 @@ class MainForm : Form
         HistProc = null;
         BridgeProc = null;
         AppProc = null;
-        AppRestartCount = 0;
         Running = false;
         this.BeginInvoke((MethodInvoker)delegate
         {
@@ -763,12 +764,12 @@ class MainForm : Form
         bool proxyOk = IsProcessAlive(ProxyProc);
         bool histOk = IsProcessAlive(HistProc);
         bool appOk = IsAppRunning();
-        bool port443 = IsPortOpen(443);
-        bool port12010 = IsPortOpen(12010);
+        bool portProxy = IsPortOpen(ProxyPort);
+        bool portHist = IsPortOpen(HistPort);
         bool hasCqgTraffic = Running && CountProxyConnections() > 0;
 
-        SetStatus(LblProxy, Running && proxyOk && port443);
-        SetStatus(LblHistSrv, Running && histOk && port12010);
+        SetStatus(LblProxy, Running && proxyOk && portProxy);
+        SetStatus(LblHistSrv, Running && histOk && portHist);
         SetStatus(LblApp, Running && appOk);
         SetStatus(LblCQG, Running && proxyOk && hasCqgTraffic);
 
@@ -854,7 +855,7 @@ class MainForm : Form
     {
         for (int i = 0; i < maxSec; i++)
         {
-            if (IsPortOpen(443) && IsPortOpen(12010)) return true;
+            if (IsPortOpen(ProxyPort) && IsPortOpen(HistPort)) return true;
             Thread.Sleep(1000);
         }
         return false;

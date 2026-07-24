@@ -85,7 +85,7 @@ CQG_PASSWORD = os.environ.get("CQG_PASSWORD", "")
 
 _LOCAL_APP_DATA = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
 _APP_DATA = os.environ.get("APPDATA", os.path.expanduser("~"))
-_PROGRAM_DATA = os.environ.get("PROGRAMDATA", os.path.join(os.environ.get("SYSTEMROOT", "C:\\Windows"), "ProgramData"))
+_PROGRAM_DATA = os.environ.get("PROGRAMDATA", os.path.expanduser("~/ProgramData"))
 
 _CA_SEARCH = [
     os.path.join(REPO_ROOT, "certs", "mitm_ca"),
