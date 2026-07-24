@@ -77,42 +77,62 @@ if (Test-Path $proxyBuildDir) { Remove-Item $proxyBuildDir -Recurse -Force }
 if (Test-Path $proxyDistDir) { Remove-Item $proxyDistDir -Recurse -Force }
 
 # Bundle both proxy scripts into one directory
-& $python -m PyInstaller `
-    --noconfirm --onedir --name DeepChartsProxy `
-    --add-data "$proxyMitmDir\config.py;." `
-    --add-data "$proxyMitmDir\requirements.txt;." `
-    --paths "$proxyMitmDir" `
-    --paths (Join-Path (Join-Path $RepoRoot "proxy") "cqg") `
-    --hidden-import WebAPI `
-    --hidden-import WebAPI.webapi_2_pb2 `
-    --hidden-import WebAPI.user_session_2_pb2 `
-    --hidden-import WebAPI.historical_2_pb2 `
-    --hidden-import WebAPI.market_data_2_pb2 `
-    --hidden-import common `
-    --hidden-import common.shared_1_pb2 `
-    --hidden-import common.decimal_pb2 `
-    --collect-submodules WebAPI `
-    --collect-submodules common `
-    --distpath $proxyDistDir `
-    --workpath $proxyBuildDir `
-    (Join-Path $proxyMitmDir "bridge_mitm_proxy.py") 2>$null | Out-Null
-
-if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsProxy"))) { throw "PyInstaller proxy build failed" }
+$proxyLog = Join-Path $proxyBuildDir "pyinstaller_proxy.log"
+New-Item -ItemType Directory -Path $proxyBuildDir -Force | Out-Null
+$pyArgs = @(
+    "-m", "PyInstaller",
+    "--noconfirm", "--onedir", "--name", "DeepChartsProxy",
+    "--add-data", "$proxyMitmDir\config.py;.",
+    "--add-data", "$proxyMitmDir\requirements.txt;.",
+    "--paths", "$proxyMitmDir",
+    "--paths", (Join-Path (Join-Path $RepoRoot "proxy") "cqg"),
+    "--hidden-import", "WebAPI",
+    "--hidden-import", "WebAPI.webapi_2_pb2",
+    "--hidden-import", "WebAPI.user_session_2_pb2",
+    "--hidden-import", "WebAPI.historical_2_pb2",
+    "--hidden-import", "WebAPI.market_data_2_pb2",
+    "--hidden-import", "common",
+    "--hidden-import", "common.shared_1_pb2",
+    "--hidden-import", "common.decimal_pb2",
+    "--hidden-import", "queue",
+    "--hidden-import", "google",
+    "--collect-all", "google",
+    "--collect-submodules", "WebAPI",
+    "--collect-submodules", "common",
+    "--distpath", $proxyDistDir,
+    "--workpath", $proxyBuildDir,
+    (Join-Path $proxyMitmDir "bridge_mitm_proxy.py")
+)
+# Temporarily allow stderr output (PyInstaller writes INFO to stderr)
+$oldEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $python $pyArgs 2>&1 | Tee-Object -FilePath $proxyLog
+$ErrorActionPreference = $oldEAP
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller proxy build failed (exit $LASTEXITCODE)" }
+if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsProxy"))) { throw "PyInstaller proxy build failed - output not found" }
 
 # Also bundle vol_hist_server
-& $python -m PyInstaller `
-    --noconfirm --onedir --name DeepChartsHistServer `
-    --add-data "$proxyMitmDir\config.py;." `
-    --paths "$proxyMitmDir" `
-    --paths (Join-Path (Join-Path $RepoRoot "proxy") "cqg") `
-    --hidden-import WebAPI `
-    --collect-submodules WebAPI `
-    --collect-submodules common `
-    --distpath $proxyDistDir `
-    --workpath $proxyBuildDir `
-    (Join-Path $proxyMitmDir "vol_hist_server.py") 2>$null | Out-Null
-
-if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsHistServer"))) { throw "PyInstaller hist server build failed" }
+$histLog = Join-Path $proxyBuildDir "pyinstaller_hist.log"
+$pyArgs = @(
+    "-m", "PyInstaller",
+    "--noconfirm", "--onedir", "--name", "DeepChartsHistServer",
+    "--add-data", "$proxyMitmDir\config.py;.",
+    "--paths", "$proxyMitmDir",
+    "--paths", (Join-Path (Join-Path $RepoRoot "proxy") "cqg"),
+    "--hidden-import", "WebAPI",
+    "--hidden-import", "google",
+    "--collect-all", "google",
+    "--collect-submodules", "WebAPI",
+    "--collect-submodules", "common",
+    "--distpath", $proxyDistDir,
+    "--workpath", $proxyBuildDir,
+    (Join-Path $proxyMitmDir "vol_hist_server.py")
+)
+$ErrorActionPreference = "Continue"
+& $python $pyArgs 2>&1 | Tee-Object -FilePath $histLog
+$ErrorActionPreference = $oldEAP
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller hist server build failed (exit $LASTEXITCODE)" }
+if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsHistServer"))) { throw "PyInstaller hist server build failed - output not found" }
 
 # Stage proxy bundles into payload
 if (Test-Path $proxyPayloadDir) { Remove-Item $proxyPayloadDir -Recurse -Force }

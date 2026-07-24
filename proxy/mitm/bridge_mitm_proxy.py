@@ -582,6 +582,31 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False, last_msg_t
                 if opcode == 2:
                     if not _logon_captured[0] and is_historical is False:
                         _try_capture_logon_result(payload)
+                    # Log contract_id for market data (non-historical connections)
+                    if not is_historical and PROTOBUF_AVAILABLE:
+                        try:
+                            msg = ServerMsg()
+                            msg.ParseFromString(payload)
+                            # Log market data subscription status
+                            for s in msg.market_data_subscription_statuses:
+                                log.info(f"  [S->C] MKT_DATA_STATUS: contract_id={s.contract_id} status={s.status_code} level={s.level} text='{s.text_message}'")
+                            # Log real-time market data
+                            for rtd in msg.real_time_market_data:
+                                log.debug(f"  [S->C] REAL_TIME_DATA: contract_id={rtd.contract_id} snapshot={rtd.is_snapshot} quotes={len(rtd.quotes)}")
+                            # Log TimeBar reports (historical bars)
+                            for tbr in msg.time_bar_reports:
+                                log.info(f"  [S->C] TIME_BAR_REPORT: request_id={tbr.request_id} status={tbr.status_code} bars={len(tbr.time_bars)} complete={tbr.is_report_complete} reached_start={tbr.reached_start_of_data}")
+                            # Log symbol resolution
+                            for ir in msg.information_reports:
+                                if ir.HasField("symbol_resolution_report"):
+                                    srr = ir.symbol_resolution_report
+                                    try:
+                                        cm = srr.contract_metadata
+                                        log.info(f"  [S->C] SYMBOL_RESOLVED: contract_id={cm.contract_id} symbol='{cm.contract_symbol}' cqg='{cm.cqg_contract_symbol}' tick={cm.tick_size} tickval={cm.tick_value}")
+                                    except:
+                                        pass
+                        except Exception:
+                            pass  # Ignore parse errors, just forward
                     client_w.write(raw_frame)
                 else:
                     client_w.write(raw_frame)

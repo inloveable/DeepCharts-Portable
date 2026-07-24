@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -70,6 +71,9 @@ class MainForm : Form
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
 
+        // Auto-deploy userdata on first launch
+        DeployUserData();
+
         // Port configuration (can be overridden via environment variables)
         int p;
         ProxyPort = int.TryParse(Environment.GetEnvironmentVariable("BRIDGE_PROXY_PORT"), out p) ? p : 443;
@@ -87,6 +91,7 @@ class MainForm : Form
                     && !File.Exists(Path.Combine(BaseDir, "app", "Deepchart.Core.exe"));
         PythonExe = FindPython();
         LoadCreds();
+        DeployUserData();
 
         TableLayoutPanel tbl = new TableLayoutPanel();
         tbl.Dock = DockStyle.Fill;
@@ -193,6 +198,13 @@ class MainForm : Form
         Log("Version: " + (IsNewVersion ? "v15.6.7 (new)" : "legacy"));
         Log("Python: " + (PythonExe ?? "NOT FOUND"));
 
+        // Auto-start after form is fully shown and ready
+        this.Shown += (s, e) => {
+            Thread t = new Thread(AutoStart);
+            t.IsBackground = true;
+            t.Start();
+        };
+
         HealthTimer = new System.Windows.Forms.Timer();
         HealthTimer.Interval = 3000;
         HealthTimer.Tick += HealthTimer_Tick;
@@ -202,24 +214,16 @@ class MainForm : Form
         LogTimer.Interval = 2000;
         LogTimer.Tick += LogTimer_Tick;
         LogTimer.Start();
-
-        Thread startup = new Thread(AutoStart);
-        startup.IsBackground = true;
-        startup.Start();
     }
 
     void MainForm_FormClosing(object sender, FormClosingEventArgs e)
     {
-        if (Running)
+        if (Running || ProxyProc != null || HistProc != null)
         {
             e.Cancel = true;
             this.WindowState = FormWindowState.Minimized;
             this.Hide();
             TrayIcon.ShowBalloonTip(1000, "DeepCharts Portable", "Running in background. Double-click tray icon to restore.", ToolTipIcon.Info);
-        }
-        else
-        {
-            TrayIcon.Visible = false;
         }
     }
 
@@ -292,6 +296,53 @@ class MainForm : Form
         {
             SavedUser = "";
             SavedPass = "";
+        }
+    }
+
+    void DeployUserData()
+    {
+        string markerFile = Path.Combine(DataDir, ".userdata_deployed");
+        if (File.Exists(markerFile)) return; // Already deployed
+
+        string srcUserData = Path.Combine(BaseDir, "userdata");
+        string dstUserData = Path.Combine(DataDir);
+
+        if (!Directory.Exists(srcUserData))
+        {
+            Log("[USERDATA] Source not found: " + srcUserData);
+            return;
+        }
+
+        try
+        {
+            Log("[USERDATA] Deploying templates and settings to " + dstUserData);
+            int copied = 0;
+
+            // Copy all directories and files
+            foreach (string dirPath in Directory.GetDirectories(srcUserData, "*", SearchOption.AllDirectories))
+            {
+                string relPath = dirPath.Substring(srcUserData.Length + 1);
+                string dstDir = Path.Combine(dstUserData, relPath);
+                Directory.CreateDirectory(dstDir);
+            }
+
+            foreach (string filePath in Directory.GetFiles(srcUserData, "*", SearchOption.AllDirectories))
+            {
+                string relPath = filePath.Substring(srcUserData.Length + 1);
+                string dstFile = Path.Combine(dstUserData, relPath);
+                string dstDir = Path.GetDirectoryName(dstFile);
+                Directory.CreateDirectory(dstDir);
+                File.Copy(filePath, dstFile, true);
+                copied++;
+            }
+
+            // Create marker file
+            File.WriteAllText(markerFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            Log("[USERDATA] Deployed " + copied + " files");
+        }
+        catch (Exception ex)
+        {
+            Log("[USERDATA] Deploy failed: " + ex.Message);
         }
     }
 
@@ -422,6 +473,7 @@ class MainForm : Form
     void StartAll()
     {
         if (Running) return;
+        Running = true;
 
         string histBundle = Path.Combine(BaseDir, "proxy", "DeepChartsHistServer", "DeepChartsHistServer.exe");
         string proxyBundle = Path.Combine(BaseDir, "proxy", "DeepChartsProxy", "DeepChartsProxy.exe");
@@ -547,7 +599,6 @@ if (File.Exists(newApp))
                 return;
             }
 
-            Running = true;
             this.BeginInvoke((MethodInvoker)delegate
             {
                 BtnStart.Enabled = false;
@@ -999,17 +1050,24 @@ int CountProxyConnections()
 
     void AppendLog(string msg)
     {
-        if (TxtLog.InvokeRequired)
+        if (InvokeRequired)
         {
-            try { TxtLog.BeginInvoke((MethodInvoker)delegate { AppendLog(msg); }); }
+            try { BeginInvoke((MethodInvoker)delegate { AppendLog(msg); }); }
             catch { }
             return;
         }
-        TxtLog.AppendText(msg + Environment.NewLine);
-        if (TxtLog.TextLength > 100000)
-            TxtLog.Text = TxtLog.Text.Substring(TxtLog.TextLength - 60000);
-        TxtLog.SelectionStart = TxtLog.TextLength;
-        TxtLog.ScrollToCaret();
+        try
+        {
+            if (TxtLog != null)
+            {
+                TxtLog.AppendText(msg + Environment.NewLine);
+                if (TxtLog.TextLength > 100000)
+                    TxtLog.Text = TxtLog.Text.Substring(TxtLog.TextLength - 60000);
+                TxtLog.SelectionStart = TxtLog.TextLength;
+                TxtLog.ScrollToCaret();
+            }
+        }
+        catch { }
     }
 
     void Log(string msg)
@@ -1017,9 +1075,9 @@ int CountProxyConnections()
         AppendLog(DateTime.Now.ToString("HH:mm:ss") + " " + msg);
         try
         {
-            string logFile = Path.Combine(DataDir, "launcher.log");
-            using (StreamWriter sw = new StreamWriter(logFile, true))
-                sw.WriteLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg);
+            File.AppendAllText(
+                Path.Combine(DataDir, "launcher.log"),
+                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg + "\r\n");
         }
         catch { }
     }

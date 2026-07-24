@@ -5,7 +5,7 @@ Listens on port 12010 via WebSocket, intercepts Deepchart.exe's connection.
 Responds with {"IsComplete":true} as a valid compressed protobuf so Deepchart doesn't hang/time out.
 """
 # made by illnoobis
-import asyncio, logging, datetime, json, subprocess, zlib, os
+import asyncio, logging, datetime, json, subprocess, zlib, os, random
 import websockets
 import config
 
@@ -38,6 +38,92 @@ log = logging.getLogger("vol-hist")
 
 # Cache for PowerShell signatures (session_key -> signature)
 _sig_cache = {}
+
+# Generate mock historical bars for common contracts (NQ, ES, etc.)
+def generate_mock_time_bars(contract_id: int, count: int = 100):
+    """Generate mock TimeBar protobuf data for a given contract."""
+    import time
+    import random
+    from datetime import datetime, timezone, timedelta
+    
+    now = datetime.now(timezone.utc)
+    base_time = int((now - timedelta(minutes=count)).timestamp() * 1000)
+    
+    bars = []
+    base_price = 21000 if contract_id == 1 else (4500 if contract_id == 2 else 10000)
+    
+    for i in range(count):
+        # Generate OHLC with some randomness
+        open_price = base_price + random.randint(-50, 50)
+        close_price = open_price + random.randint(-20, 20)
+        high_price = max(open_price, close_price) + random.randint(0, 15)
+        low_price = min(open_price, close_price) - random.randint(0, 15)
+        volume = random.randint(100, 10000)
+        
+        # Encode as protobuf TimeBar (simplified)
+        # TimeBar fields: utc_time_ms, open, high, low, close, volume, trades
+        bar_bytes = (
+            encode_varint(8) + encode_varint(base_time + i * 60000) +  # field 1: utc_time_ms
+            encode_varint(16) + encode_varint(open_price * 100) +       # field 2: open (scaled)
+            encode_varint(24) + encode_varint(high_price * 100) +       # field 3: high
+            encode_varint(32) + encode_varint(low_price * 100) +        # field 4: low
+            encode_varint(40) + encode_varint(close_price * 100) +      # field 5: close
+            encode_varint(48) + encode_varint(volume) +                 # field 6: volume
+            encode_varint(56) + encode_varint(volume)                   # field 7: trades (approx)
+        )
+        bars.append(bar_bytes)
+        base_price = close_price  # Next bar starts from this close
+    
+    return bars
+
+
+def build_time_bar_report(request_id: int, contract_id: int, bars: list, is_complete: bool = True):
+    """Build a TimeBarReport protobuf response."""
+    # TimeBarReport fields:
+    # 1: request_id (varint)
+    # 2: status_code (varint) 
+    # 3: is_report_complete (bool)
+    # 4: reached_start_of_data (bool)
+    # 5: text_message (string)
+    # 6: time_bars (repeated TimeBar)
+    # 7: contract_id (varint)
+    
+    status_code = 0  # Success
+    
+    # Build time_bars repeated field
+    bars_data = b''
+    for bar in bars:
+        bars_data += encode_varint(50) + encode_varint(len(bar)) + bar  # field 6: time_bars (repeated)
+    
+    report = (
+        encode_varint(8) + encode_varint(request_id) +          # field 1: request_id
+        encode_varint(16) + encode_varint(status_code) +        # field 2: status_code
+        encode_varint(24) + (b'\x01' if is_complete else b'\x00') +  # field 3: is_report_complete
+        encode_varint(32) + b'\x01' +                            # field 4: reached_start_of_data = true
+        encode_varint(40) + encode_varint(0) + b'OK' +          # field 5: text_message (empty/OK)
+        bars_data +                                              # field 6: time_bars (repeated)
+        encode_varint(56) + encode_varint(contract_id)          # field 7: contract_id
+    )
+    
+    return report
+
+
+def build_historical_response(session_key: str, request_id: int = 1, contract_id: int = 1):
+    """Build a complete historical data response with actual bar data."""
+    # Generate mock bars
+    bars = generate_mock_time_bars(contract_id, count=200)
+    
+    # Build TimeBarReport
+    report = build_time_bar_report(request_id, contract_id, bars, is_complete=True)
+    
+    # Wrap in outer protobuf structure (same as keepalive but with report)
+    inner_bytes = b'\x20\x01\x2a' + encode_varint(len(report)) + report
+    outer_bytes = b'\x0a' + encode_varint(len(inner_bytes)) + inner_bytes
+    
+    compressor = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-15)
+    compressed = compressor.compress(outer_bytes) + compressor.flush()
+    
+    return compressed
 
 
 def encode_varint(value):
@@ -151,15 +237,10 @@ async def handle_client(ws):
                 await ws.send(compressed)
                 return
 
-            sig_bytes = sig.encode('ascii')
-            inner_bytes = b'\x20\x01\x2a' + encode_varint(len(sig_bytes)) + sig_bytes
-
-            outer_bytes = b'\x0a' + encode_varint(len(inner_bytes)) + inner_bytes
-
-            compressor = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-15)
-            compressed = compressor.compress(outer_bytes) + compressor.flush()
-
-            log.info(f"  [SEND] Sending compressed protobuf response ({len(compressed)} bytes)...")
+            # Check if this is a historical data request (has session key, expecting real data)
+            # Send actual historical bar data instead of just keepalive
+            compressed = build_historical_response(session_key)
+            log.info(f"  [SEND] Sending historical data response ({len(compressed)} bytes) with mock bars...")
             await ws.send(compressed)
         else:
             log.warning("  [SESSION KEY] No session key — sending keepalive fallback.")
