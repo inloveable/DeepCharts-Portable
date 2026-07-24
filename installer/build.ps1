@@ -2,7 +2,8 @@
 .SYNOPSIS
     Build DeepCharts Portable installer (.exe)
 .DESCRIPTION
-    Builds launcher + proxy, stages payload, compiles Inno Setup, optionally signs.
+    Compiles launcher (csc.exe), bundles proxy (PyInstaller), stages payload, compiles Inno Setup.
+    Requires: Inno Setup 6.3+, Python 3.11+, .NET Framework 4.8 csc.exe
 #>
 
 param(
@@ -25,36 +26,107 @@ Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  DeepCharts Portable Installer Build" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 
-# ─── 1. Build Launcher ──────────────────────────────────────────────────────────
-Write-Host "[1/6] Building DeepChartsLauncher.exe (dotnet)..." -ForegroundColor White
-$launcherProj = Join-Path $RepoRoot "src" "Launcher" "DeepChartsLauncher.csproj"
-dotnet publish "$launcherProj" -c Release -o "$payloadDir" --self-contained false 2>&1 | Out-Null
-$launcherExe = Join-Path $payloadDir "DeepChartsLauncher.exe"
-if (-not (Test-Path $launcherExe)) { throw "Launcher build failed" }
-Write-Host "  [+] DeepChartsLauncher.exe built: $((Get-Item $launcherExe).Length) bytes" -ForegroundColor Green
+# ─── 0. Find Python ─────────────────────────────────────────────────────────────
+$python = $null
+if ($env:PYTHON_EXE -and (Test-Path $env:PYTHON_EXE)) { $python = $env:PYTHON_EXE }
+elseif (Test-Path (Join-Path $RepoRoot ".python_path")) {
+    $python = (Get-Content (Join-Path $RepoRoot ".python_path") -Raw).Trim()
+    if (-not (Test-Path $python)) { $python = $null }
+}
+if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source }
+if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source }
+if (-not $python) { throw "Python not found. Set PYTHON_EXE or .python_path." }
+Write-Host "  Python: $python" -ForegroundColor Gray
 
-# ─── 2. Build Proxy ──────────────────────────────────────────────────────────────
-Write-Host "[2/6] Building DeepChartsProxy (PyInstaller)..." -ForegroundColor White
-$proxyBuild = Join-Path $RepoRoot "src" "proxy" "build_proxy.ps1"
-& "$proxyBuild" -SkipInstall
-$proxyDir = Join-Path $RepoRoot "src" "proxy" "dist" "DeepChartsProxy"
+# ─── 1. Build Launcher (csc.exe) ────────────────────────────────────────────────
+Write-Host "[1/6] Building Deepchart.exe (csc)..." -ForegroundColor White
+$launcherSrc = Join-Path (Join-Path $RepoRoot "launcher") "Launcher.cs"
+$launcherOut = Join-Path $payloadDir "Deepchart.exe"
+
+$fwDir = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\"
+if (-not (Test-Path $fwDir)) { $fwDir = "$env:windir\Microsoft.NET\Framework\v4.0.30319\" }
+$csc = Join-Path $fwDir "csc.exe"
+if (-not (Test-Path $csc)) { throw "C# compiler (csc.exe) not found" }
+
+New-Item -ItemType Directory -Path $payloadDir -Force | Out-Null
+
+$cscArgs = @(
+    "/target:winexe", "/platform:anycpu", "/nologo",
+    "/out:$launcherOut",
+    "/reference:System.Windows.Forms.dll",
+    "/reference:System.Drawing.dll",
+    "/reference:System.Security.dll",
+    "/reference:System.dll",
+    "/reference:System.Core.dll",
+    $launcherSrc
+)
+& $csc $cscArgs
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $launcherOut)) { throw "Launcher build failed" }
+Write-Host "  [+] Deepchart.exe built: $((Get-Item $launcherOut).Length) bytes" -ForegroundColor Green
+
+# ─── 2. Build Proxy (PyInstaller) ───────────────────────────────────────────────
+Write-Host "[2/6] Building proxy bundle (PyInstaller)..." -ForegroundColor White
+$proxyMitmDir = Join-Path (Join-Path $RepoRoot "proxy") "mitm"
+$proxyBuildDir = Join-Path (Join-Path $RepoRoot "build") "proxy"
+$proxyDistDir = Join-Path (Join-Path $RepoRoot "build") "dist"
 $proxyPayloadDir = Join-Path $payloadDir "proxy"
+
+# Clean old build artifacts
+if (Test-Path $proxyBuildDir) { Remove-Item $proxyBuildDir -Recurse -Force }
+if (Test-Path $proxyDistDir) { Remove-Item $proxyDistDir -Recurse -Force }
+
+# Bundle both proxy scripts into one directory
+& $python -m PyInstaller `
+    --noconfirm --onedir --name DeepChartsProxy `
+    --add-data "$proxyMitmDir\config.py;." `
+    --add-data "$proxyMitmDir\requirements.txt;." `
+    --paths "$proxyMitmDir" `
+    --paths (Join-Path (Join-Path $RepoRoot "proxy") "cqg") `
+    --hidden-import WebAPI `
+    --hidden-import WebAPI.webapi_2_pb2 `
+    --hidden-import WebAPI.user_session_2_pb2 `
+    --hidden-import WebAPI.historical_2_pb2 `
+    --hidden-import WebAPI.market_data_2_pb2 `
+    --hidden-import common `
+    --hidden-import common.shared_1_pb2 `
+    --hidden-import common.decimal_pb2 `
+    --collect-submodules WebAPI `
+    --collect-submodules common `
+    --distpath $proxyDistDir `
+    --workpath $proxyBuildDir `
+    (Join-Path $proxyMitmDir "bridge_mitm_proxy.py") 2>$null | Out-Null
+
+if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsProxy"))) { throw "PyInstaller proxy build failed" }
+
+# Also bundle vol_hist_server
+& $python -m PyInstaller `
+    --noconfirm --onedir --name DeepChartsHistServer `
+    --add-data "$proxyMitmDir\config.py;." `
+    --paths "$proxyMitmDir" `
+    --paths (Join-Path (Join-Path $RepoRoot "proxy") "cqg") `
+    --hidden-import WebAPI `
+    --collect-submodules WebAPI `
+    --collect-submodules common `
+    --distpath $proxyDistDir `
+    --workpath $proxyBuildDir `
+    (Join-Path $proxyMitmDir "vol_hist_server.py") 2>$null | Out-Null
+
+if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsHistServer"))) { throw "PyInstaller hist server build failed" }
+
+# Stage proxy bundles into payload
 if (Test-Path $proxyPayloadDir) { Remove-Item $proxyPayloadDir -Recurse -Force }
-Copy-Item $proxyDir $proxyPayloadDir -Recurse -Force
-Write-Host "  [+] DeepChartsProxy staged ($((Get-ChildItem $proxyPayloadDir -Recurse | Measure-Object Length -Sum).Sum / 1MB) MB)" -ForegroundColor Green
+New-Item -ItemType Directory -Path $proxyPayloadDir -Force | Out-Null
+Copy-Item (Join-Path $proxyDistDir "DeepChartsProxy") (Join-Path $proxyPayloadDir "DeepChartsProxy") -Recurse -Force
+Copy-Item (Join-Path $proxyDistDir "DeepChartsHistServer") (Join-Path $proxyPayloadDir "DeepChartsHistServer") -Recurse -Force
 
-# ─── 3. Clean payload directories ──────────────────────────────────────────────
-# NOTE: Staging is by explicit allowlist only. scripts/ is intentionally excluded
-# from the installer payload. No wildcard-copy of the repo root.
+$proxySize = [math]::Round((Get-ChildItem $proxyPayloadDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+Write-Host "  [+] Proxy bundles staged ($proxySize MB)" -ForegroundColor Green
+
+# ─── 3. Stage app/ (Core + Bridge + DLLs) ───────────────────────────────────────
 Write-Host "[3/6] Staging payload files..." -ForegroundColor White
-New-Item -ItemType Directory -Path (Join-Path $payloadDir "app") -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $payloadDir "certs") -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $payloadDir "userdata") -Force | Out-Null
-
-# ─── 4. Stage app/ (Core + Bridge + DLLs) ───────────────────────────────────────
 $appSrc = Join-Path $RepoRoot "app"
 $appDst = Join-Path $payloadDir "app"
-Copy-Item (Join-Path $appSrc "*") $appDst -Recurse -Force -Exclude @("*.pdb", "*.xml", "*.config.backup")
+robocopy $appSrc $appDst /E /XF *.pdb *.xml *.config.backup /NFL /NDL /NJH /NJS /NC /NS /NP 2>$null
 
 # Ensure bridge config has xmlSerializerUseReflection
 $bridgeCfg = Join-Path $appDst "bridge\VolumetricaBridge.exe.config"
@@ -66,24 +138,33 @@ if (Test-Path $bridgeCfg) {
     }
 }
 
-# ─── 5. Stage certs & userdata ──────────────────────────────────────────────────
+# ─── 4. Stage certs & userdata ──────────────────────────────────────────────────
 $certsSrc = Join-Path $RepoRoot "certs\mitm_ca"
 $certsDst = Join-Path $payloadDir "certs\mitm_ca"
+New-Item -ItemType Directory -Path $certsDst -Force | Out-Null
 if (Test-Path $certsSrc) {
-    Copy-Item (Join-Path $certsSrc "*") $certsDst -Force -Exclude @("cert.pem", "key.pem")
+    Copy-Item (Join-Path $certsSrc "*") $certsDst -Force -Exclude @("cert.pem", "key.pem", "ca.key")
 }
 
 $userdataSrc = Join-Path $RepoRoot "userdata"
 $userdataDst = Join-Path $payloadDir "userdata"
 if (Test-Path $userdataSrc) {
-    Copy-Item (Join-Path $userdataSrc "*") $userdataDst -Recurse -Force
+    robocopy $userdataSrc $userdataDst /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>$null
 }
 
-# ─── 6. Remove built-in launchers from app/ (we ship our own) ───────────────────
-@("Deepchart.exe", "BridgeWrapper.exe") | ForEach-Object {
-    $old = Join-Path $appDst $_
-    if (Test-Path $old) { Remove-Item $old -Force }
+# ─── 5. Remove built-in launchers from app/ (we ship our own) ───────────────────
+# Only remove if it's the OLD legacy version (Deepchart.Core.exe exists)
+$coreExe = Join-Path $appDst "Deepchart.Core.exe"
+$newAppExe = Join-Path $appDst "Deepchart.exe"
+if (Test-Path $coreExe) {
+    # Legacy version - remove app Deepchart.exe (our custom launcher replaces it)
+    if (Test-Path $newAppExe) { Remove-Item $newAppExe -Force }
+    Write-Host "  Legacy mode: removed app/Deepchart.exe"
+} else {
+    # v15.6.7 - KEEP app/Deepchart.exe (official app launcher), remove only BridgeWrapper
+    Write-Host "  v15.6.7 mode: keeping app/Deepchart.exe"
 }
+# BridgeWrapper.exe stays for legacy mode (needed by launcher)
 
 # ============================================
 # COMPILE INNO SETUP
@@ -98,7 +179,7 @@ $isccArgs = @(
     "/DAppVersion=$Version",
     $issFile
 )
-$exitCode = & $iscc $isccArgs
+& $iscc $isccArgs
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed (exit code: $LASTEXITCODE)" }
 
 $setupExe = Get-ChildItem $outputDir -Filter "DeepCharts-Setup-$Version.exe" | Select-Object -First 1
@@ -118,20 +199,15 @@ if ($Sign -and $CertPath) {
 }
 
 # ============================================
-# SIGN LAUNCHER (OPTIONAL)
+# CLEAN BUILD ARTIFACTS
 # ============================================
-if ($Sign -and $CertPath) {
-    Write-Host "[6/6] Signing launcher..." -ForegroundColor White
-    & signtool sign /f $CertPath /p $CertPassword /tr $TimestampUrl /td sha256 /fd sha256 $launcherExe
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "  [+] Launcher signed" -ForegroundColor Green
-    }
-}
+if (Test-Path $proxyBuildDir) { Remove-Item $proxyBuildDir -Recurse -Force }
+if (Test-Path $proxyDistDir) { Remove-Item $proxyDistDir -Recurse -Force }
 
 Write-Host "`n============================================" -ForegroundColor Cyan
 Write-Host "  BUILD COMPLETE" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
-Write-Host "Launcher: $launcherExe" -ForegroundColor White
-Write-Host "Proxy:    $proxyPayloadDir\DeepChartsProxy.exe ($((Get-ChildItem $proxyPayloadDir -Recurse | Measure-Object Length -Sum).Sum / 1MB) MB)" -ForegroundColor White
+Write-Host "Launcher: $launcherOut" -ForegroundColor White
+Write-Host "Proxy:    $proxyPayloadDir ($proxySize MB)" -ForegroundColor White
 Write-Host "Setup:    $($setupExe.FullName) ($([math]::Round($setupExe.Length/1MB,1)) MB)" -ForegroundColor White
 Write-Host "Version:  $Version" -ForegroundColor White

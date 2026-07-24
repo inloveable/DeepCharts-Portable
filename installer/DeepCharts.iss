@@ -6,7 +6,7 @@
 #define AppVersion "1.0.0"
 #define AppPublisher "DeepCharts"
 #define AppURL "https://github.com/sires11017/DeepCharts-Portable"
-#define AppExeName "DeepChartsLauncher.exe"
+#define AppExeName "Deepchart.exe"
 #define AppId "{{A3F8C2E1-4B7D-4E9A-8F1C-2D5E6B7A8C9D}"
 
 [Setup]
@@ -42,16 +42,16 @@ Name: "startup"; Description: "Start DeepCharts automatically on Windows login";
 
 [Files]
 ; --- Main Launcher ---
-Source: "payload\DeepChartsLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "payload\Deepchart.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; --- App binaries (Core + Bridge + all DLLs) ---
 Source: "payload\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; --- Proxy (PyInstaller bundle) ---
+; --- Proxy (PyInstaller bundle: bridge MITM proxy) ---
 Source: "payload\proxy\DeepChartsProxy\*"; DestDir: "{app}\proxy\DeepChartsProxy"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; --- .NET Runtime bootstrapper (if needed) ---
-Source: "payload\dotnet-sdk-8.0-win-x64.exe"; DestDir: "{tmp}"; Flags: ignoreversion; Check: not IsDotNetInstalled
+; --- Historical mock server (PyInstaller bundle) ---
+Source: "payload\proxy\DeepChartsHistServer\*"; DestDir: "{app}\proxy\DeepChartsHistServer"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; --- CA Certificates (installed to CommonAppData) ---
 Source: "payload\certs\*"; DestDir: "{commonappdata}\DeepCharts\certs"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -74,15 +74,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId}"; ValueType: string; ValueName: "URLInfoAbout"; ValueData: "{#AppURL}"; Flags: uninsdeletekey
 
 [Run]
-; Install .NET Runtime if needed
-Filename: "{tmp}\dotnet-sdk-8.0-win-x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing .NET Runtime 8.0..."; Flags: skipifdoesntexist; Check: not IsDotNetInstalled
-
 ; Launch DeepCharts
 Filename: "{app}\{#AppExeName}"; Description: "Launch DeepCharts"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [UninstallRun]
 ; Stop processes before uninstall
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM DeepChartsLauncher.exe /IM DeepChartsProxy.exe /IM Deepchart.Core.exe /IM VolumetricaBridge.exe"; Flags: runhidden waituntilterminated
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM Deepchart.exe /IM DeepChartsProxy.exe /IM DeepChartsHistServer.exe /IM Deepchart.Core.exe /IM VolumetricaBridge.exe"; Flags: runhidden waituntilterminated
 
 [Code]
 var
@@ -92,14 +89,40 @@ procedure ModifyHostsFile(Add: Boolean); forward;
 procedure AddDefenderExclusions(Add: Boolean); forward;
 procedure InstallCACert(Install: Boolean); forward;
 
-function IsDotNetInstalled: Boolean;
-begin
-  Result := RegKeyExists(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full');
-end;
-
 procedure InitializeWizard();
 begin
   CACertPath := ExpandConstant('{commonappdata}\DeepCharts\certs\mitm_ca\ca.pem');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  OldApp: String;
+begin
+  if CurStep = ssInstall then begin
+    { Remove v15.6.7 leftover files from previous install }
+    OldApp := ExpandConstant('{app}\app\Deepchart.exe');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\Deepchart.dll');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\Deepchart.deps.json');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\Deepchart.dll.config');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\Deepchart.dll.manifest');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\Deepchart.runtimeconfig.json');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\Deepchart.application');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\deepchart.dll.hash');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\ZstdSharp.dll');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\System.Management.dll');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+    OldApp := ExpandConstant('{app}\app\System.Runtime.Caching.dll');
+    if FileExists(OldApp) then DeleteFile(OldApp);
+  end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;

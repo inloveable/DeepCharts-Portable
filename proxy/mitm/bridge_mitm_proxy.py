@@ -5,7 +5,6 @@ Patches logon credentials and logs every protobuf message in both directions.
 """
 # made by illnoobis
 import asyncio
-import concurrent.futures
 import os
 import logging
 import ssl
@@ -13,7 +12,6 @@ import struct
 import sys
 import time
 from datetime import datetime, timezone, timedelta
-from asyncio import get_running_loop
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from cryptography.hazmat.primitives import hashes, serialization
@@ -21,15 +19,30 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import config
 
 # ─── Configuration ─────────────────────────────────────────────────────────────
-# Allow env var override (set by launch.vbs before hosts redirect)
-import socket as _resolve_socket
-_CQG_UPSTREAM_IP = os.environ.get("CQG_UPSTREAM_IP")
+# Auto-resolve upstream CQG IP. Handles all launch paths (VBS, PS1, Deepchart.exe).
+import socket as _rs, subprocess as _sp
+_CQG_UPSTREAM_IP = (os.environ.get("CQG_UPSTREAM_IP") or
+    os.environ.get("REAL_CQG_HOST") or "")
 if not _CQG_UPSTREAM_IP:
     try:
-        _CQG_UPSTREAM_IP = _resolve_socket.getaddrinfo(config.SNI_HOST, config.REAL_CQG_PORT, _resolve_socket.AF_INET)[0][4][0]
+        _resolved = _rs.getaddrinfo(config.SNI_HOST, config.REAL_CQG_PORT, _rs.AF_INET)[0][4][0]
+        if _resolved != "127.0.0.1":
+            _CQG_UPSTREAM_IP = _resolved
     except Exception:
-        _CQG_UPSTREAM_IP = config.REAL_CQG_HOST
-os.environ.setdefault("CQG_UPSTREAM_IP", _CQG_UPSTREAM_IP)
+        pass
+if not _CQG_UPSTREAM_IP or _CQG_UPSTREAM_IP == "127.0.0.1":
+    try:
+        _out = _sp.run(["nslookup", config.SNI_HOST, "8.8.8.8"], capture_output=True, text=True, timeout=5)
+        for _l in _out.stdout.splitlines():
+            _p = _l.strip()
+            if "Address:" in _p:
+                _ip = _p.split("Address:")[-1].strip()
+                if _ip.count(".") == 3 and all(c.isdigit() for c in _ip.replace(".","")):
+                    _CQG_UPSTREAM_IP = _ip; break
+    except Exception:
+        pass
+if not _CQG_UPSTREAM_IP or _CQG_UPSTREAM_IP == "127.0.0.1":
+    _CQG_UPSTREAM_IP = config.REAL_CQG_HOST
 
 PROXY_PORT          = int(os.environ.get("BRIDGE_PROXY_PORT", str(config.BRIDGE_PROXY_PORT)))
 REAL_CQG_HOST       = os.environ.get("CQG_UPSTREAM_IP", config.REAL_CQG_HOST)
@@ -70,8 +83,12 @@ log.propagate = False
 # ─── Protobuf imports ──────────────────────────────────────────────────────────
 PROTOBUF_AVAILABLE = False
 
-# Try direct import first (works in PyInstaller bundle where packages are at _MEIPASS)
-for _try_path in [None, os.path.dirname(os.path.abspath(__file__))]:
+_meipass = getattr(sys, '_MEIPASS', None)
+_try_search = [None]
+if _meipass:
+    _try_search.append(_meipass)
+_try_search.append(os.path.dirname(os.path.abspath(__file__)))
+for _try_path in _try_search:
     if _try_path and _try_path not in sys.path:
         sys.path.insert(0, _try_path)
     try:
@@ -84,9 +101,14 @@ for _try_path in [None, os.path.dirname(os.path.abspath(__file__))]:
         PROTOBUF_AVAILABLE = True
         log.info(f"[IMPORT] CQG protobufs loaded successfully")
         break
-    except ImportError:
+    except ImportError as _imp_err:
         if _try_path and _try_path in sys.path:
             sys.path.remove(_try_path)
+        log.warning(f"[IMPORT] ImportError from {_try_path}: {_imp_err}")
+    except Exception as _exc_err:
+        if _try_path and _try_path in sys.path:
+            sys.path.remove(_try_path)
+        log.warning(f"[IMPORT] Error from {_try_path}: {_exc_err}")
 
 # Fallback: try repo-relative paths from __file__
 if not PROTOBUF_AVAILABLE:
@@ -112,8 +134,7 @@ if not PROTOBUF_AVAILABLE:
 if not PROTOBUF_AVAILABLE:
     log.error("[!] CQG protobufs NOT found — patching and decoding will NOT work!")
 
-# Thread pool for CPU-bound Protobuf parsing — generous size for bursty historical data
-_executor = concurrent.futures.ThreadPoolExecutor(max_workers=32)
+
 
 
 # ─── CA / Certificate management ───────────────────────────────────────────────
@@ -227,8 +248,7 @@ class FrameBuffer:
 
 # ─── Protobuf decoders ──────────────────────────────────────────────────────────
 def log_client_msg(payload: bytes, mask_key: bytes):
-    """Decode, log, and optionally patch a ClientMsg (client→CQG direction).
-    Returns re-serialized bytes if TimeBar timestamps were patched, else None."""
+    """Decode and log a ClientMsg (client→CQG direction). Always returns None."""
     if not PROTOBUF_AVAILABLE: return None
     try:
         raw = bytearray(payload)
@@ -254,30 +274,14 @@ def log_client_msg(payload: bytes, mask_key: bytes):
             log.info(f"  [C->S] MARKET_DATA_SUBSCRIBE: contract_id={req.contract_id} "
                      f"request_id={req.request_id} level={req.level}")
 
-        any_patched = False
         for req in msg.time_bar_requests:
             p = req.time_bar_parameters if req.HasField("time_bar_parameters") else None
             if p:
-                now = int(time.time())
-                orig_from = p.from_utc_time
-                orig_to = p.to_utc_time
-                from_too_large = orig_from > 2000000000
-                to_too_large = orig_to > 2000000000
-                if from_too_large or to_too_large:
-                    new_to = now + 7200
-                    new_from = now - 86400 * 7
-                    p.from_utc_time = new_from
-                    p.to_utc_time = new_to
-                    any_patched = True
-                    log.info(f"  [PATCH] Fixed TimeBar timestamps: "
-                             f"from={orig_from}->{new_from} to={orig_to}->{new_to} "
-                             f"(contract={p.contract_id} bar_unit={p.bar_unit}/{p.unit_number})")
                 log.info(f"  [C->S] TIME_BAR_REQUEST: request_id={req.request_id} "
                          f"contract_id={p.contract_id} bar_unit={p.bar_unit} "
                          f"unit_number={p.unit_number} "
                          f"from={p.from_utc_time} to={p.to_utc_time} "
-                         f"request_type={req.request_type}" +
-                         (" [PATCHED]" if any_patched else ""))
+                         f"request_type={req.request_type}")
             else:
                 log.info(f"  [C->S] TIME_BAR_REQUEST: request_id={req.request_id} (no params)")
 
@@ -295,9 +299,6 @@ def log_client_msg(payload: bytes, mask_key: bytes):
 
         for req in msg.order_requests:
             log.info(f"  [C->S] ORDER_REQUEST: id={req.request_id}")
-
-        if any_patched:
-            return bytes(msg.SerializeToString())
 
     except Exception as e:
         unmasked = bytearray(payload)
@@ -337,6 +338,18 @@ def build_pong_response(payload: bytes, mask_key: bytes):
 LOGON_MIN_INTERVAL = 15
 _last_logon_time = [0.0]
 
+# ─── Base-time tracker (for TimeBar fix) ──────────────────────────────────────
+_base_time_epoch_ms = [0]
+_logon_captured = [False]
+
+def _parse_base_time(base_time_str: str) -> int:
+    """Parse CQG base_time string like '2026-07-15T01:52:50' into epoch ms."""
+    try:
+        dt = datetime.fromisoformat(base_time_str.replace("Z", "+00:00"))
+        return int(dt.timestamp() * 1000)
+    except Exception:
+        return 0
+
 # ─── Logon patcher ─────────────────────────────────────────────────────────────
 def patch_logon_protobuf(payload: bytes, mask_key: bytes, fin: int, opcode: int):
     raw = bytearray(payload)
@@ -371,6 +384,47 @@ def patch_logon_protobuf(payload: bytes, mask_key: bytes, fin: int, opcode: int)
     return None
 
 
+# ─── TimeBar timestamp fixer ──────────────────────────────────────────────────
+def patch_timebar_request(payload: bytes, mask_key: bytes, fin: int, opcode: int):
+    """Fix TimeBarRequest timestamps that are way too large (> elapsed since base_time)."""
+    if not PROTOBUF_AVAILABLE or _base_time_epoch_ms[0] == 0:
+        return None
+    raw = bytearray(payload)
+    for i in range(len(raw)): raw[i] ^= mask_key[i % 4]
+    msg = ClientMsg()
+    try:
+        msg.ParseFromString(bytes(raw))
+        if not msg.time_bar_requests:
+            return None
+        now_ms = int(time.time() * 1000)
+        elapsed_ms = now_ms - _base_time_epoch_ms[0]
+        if elapsed_ms <= 0 or elapsed_ms > 30 * 86400000:
+            return None
+        patched = False
+        for req in msg.time_bar_requests:
+            p = req.time_bar_parameters
+            old_from = p.from_utc_time
+            old_to = p.to_utc_time
+            if p.from_utc_time > elapsed_ms:
+                p.from_utc_time = elapsed_ms
+                patched = True
+            if p.to_utc_time <= 0 or p.to_utc_time > elapsed_ms:
+                p.to_utc_time = elapsed_ms
+                patched = True
+            if p.to_utc_time <= p.from_utc_time and p.from_utc_time < elapsed_ms:
+                p.to_utc_time = elapsed_ms
+                patched = True
+            if patched:
+                log.info(f"  [TIMEBAR] FIXED request_id={req.request_id}: "
+                         f"from {old_from}->{p.from_utc_time} to {old_to}->{p.to_utc_time} "
+                         f"(elapsed={elapsed_ms})")
+        if patched:
+            return build_ws_frame(opcode, msg.SerializeToString(), fin=fin, mask=True)
+    except Exception as e:
+        log.error(f"  [TIMEBAR] Failed to patch: {e}")
+    return None
+
+
 # ─── Client → CQG forwarder ────────────────────────────────────────────────────
 async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b"", http_done=False, is_historical=False):
     buf = FrameBuffer()
@@ -400,7 +454,7 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
 
                 if opcode == 2 and masked:
                     if not is_historical:
-                        tb_patched = log_client_msg(payload, mask_key)
+                        log_client_msg(payload, mask_key)
                         pong_frame = build_pong_response(payload, mask_key)
                         if pong_frame:
                             client_w.write(pong_frame)
@@ -416,8 +470,10 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                                 log.info(f"  [RATE LIMIT] Waiting {wait_sec:.0f}s before forwarding logon (last was {elapsed:.0f}s ago)")
                                 await asyncio.sleep(wait_sec)
                             log.info("  [RATE LIMIT] Forwarding logon to CQG now")
-                        send_bytes = tb_patched if tb_patched else (patched if patched else raw_frame)
-                        cqg_w.write(send_bytes)
+                            cqg_w.write(patched)
+                        else:
+                            tb_patched = patch_timebar_request(payload, mask_key, fin, opcode)
+                            cqg_w.write(tb_patched if tb_patched else raw_frame)
                     else:
                         cqg_w.write(raw_frame)
                 else:
@@ -447,13 +503,11 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
         log.error(f"  [C->S] Error: {e}")
 
 
-async def run_in_thread(func, *args):
-    loop = get_running_loop()
-    return await loop.run_in_executor(_executor, func, *args)
+
 
 
 # ─── CQG → Client forwarder ────────────────────────────────────────────────────
-async def forward_cqg_to_client(cqg_r, client_w, is_historical=False):
+async def forward_cqg_to_client(cqg_r, client_w, is_historical=False, last_msg_time=None):
     http_done = False
     buf = FrameBuffer()
     try:
@@ -463,6 +517,8 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False):
                 log.info("  [S->C] CQG server closed connection.")
                 break
             buf.feed(chunk)
+            if last_msg_time is not None:
+                last_msg_time[0] = time.monotonic()
 
             if not http_done:
                 if b"\r\n\r\n" not in buf.buf:
@@ -499,11 +555,9 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False):
                     continue
 
                 if opcode == 2:
-                    if not is_historical:
-                        patched = await run_in_thread(process_and_patch_server_msg, payload, fin, opcode)
-                        client_w.write(patched if patched is not None else raw_frame)
-                    else:
-                        client_w.write(raw_frame)
+                    if not _logon_captured[0] and is_historical is False:
+                        _try_capture_logon_result(payload)
+                    client_w.write(raw_frame)
                 else:
                     client_w.write(raw_frame)
 
@@ -513,171 +567,22 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False):
         log.error(f"  [S->C] Error: {e}")
 
 
-def process_and_patch_server_msg(payload: bytes, fin: int, opcode: int):
-    """
-    Called inside background thread. Parses the message once, logs it, patches if needed.
-    """
-    if not PROTOBUF_AVAILABLE:
-        return None
+def _try_capture_logon_result(payload: bytes):
+    """Parse only the first server message to extract base_time for TimeBar patching."""
+    if _logon_captured[0] or not PROTOBUF_AVAILABLE:
+        return
     try:
         msg = ServerMsg()
         msg.ParseFromString(payload)
-
-        log_server_msg_parsed(msg)
-
-        patched = False
-        for tsr in msg.time_and_sales_reports:
-            if tsr.result_code == 0 and len(tsr.quotes) > 0:
-                has_bba = any(q.type in (1, 2, 3, 4) for q in tsr.quotes)
-                if has_bba:
-                    log.debug("  [PATCH] TimeAndSales already has BBA quotes. Skipping patch.")
-                    continue
-
-                patched = True
-                log.debug(f"  [PATCH] Injecting BBA quotes into TimeAndSales report (original ticks={len(tsr.quotes)})")
-
-                new_quotes = []
-                last_price = None
-
-                for quote in tsr.quotes:
-                    if quote.type == 0:
-                        P = quote.scaled_price
-
-                        is_buy = True
-                        if quote.HasField("sales_condition"):
-                            sc = quote.sales_condition
-                            if sc in (1, 5):
-                                is_buy = False
-                            elif sc in (2, 4):
-                                is_buy = True
-                        elif last_price is not None:
-                            if P > last_price:
-                                is_buy = True
-                            elif P < last_price:
-                                is_buy = False
-
-                        last_price = P
-
-                        bid_quote = Quote()
-                        bid_quote.type = 1
-                        bid_quote.scaled_price = P if is_buy else (P - 25)
-                        if quote.HasField("quote_utc_time"):
-                            bid_quote.quote_utc_time = quote.quote_utc_time
-                        if quote.HasField("price_yield"):
-                            bid_quote.price_yield = quote.price_yield
-                        new_quotes.append(bid_quote)
-
-                        ask_quote = Quote()
-                        ask_quote.type = 2
-                        ask_quote.scaled_price = (P + 25) if is_buy else P
-                        if quote.HasField("quote_utc_time"):
-                            ask_quote.quote_utc_time = quote.quote_utc_time
-                        if quote.HasField("price_yield"):
-                            ask_quote.price_yield = quote.price_yield
-                        new_quotes.append(ask_quote)
-
-                        new_quotes.append(quote)
-                    else:
-                        new_quotes.append(quote)
-
-                del tsr.quotes[:]
-                tsr.quotes.extend(new_quotes)
-                log.debug(f"  [PATCH] Injection complete (new ticks={len(tsr.quotes)})")
-
-        if patched:
-            return build_ws_frame(opcode, msg.SerializeToString(), fin=fin, mask=False)
-
-    except Exception as e:
-        log.error(f"  [PATCH] Thread failed to process/patch ServerMsg: {e}")
-    return None
-
-
-def log_server_msg_parsed(msg: ServerMsg):
-    """Logs the parsed message in the background thread."""
-    try:
         if msg.HasField("logon_result"):
             r = msg.logon_result
-            level = logging.INFO if r.result_code == 0 else logging.ERROR
-            log.log(level, f"  [S->C] LOGON_RESULT: code={r.result_code} "
-                           f"text='{r.text_message}' base_time='{r.base_time}' "
-                           f"user_id={r.user_id} "
-                           f"proto={r.protocol_version_major}.{r.protocol_version_minor}")
-
-        if msg.HasField("logged_off"):
-            lo = msg.logged_off
-            log.warning(f"  [S->C] LOGGED_OFF: code={lo.result_code} text='{lo.text_message}'")
-
-        if msg.HasField("ping"):
-            log.debug("  [S->C] PING from server")
-        if msg.HasField("pong"):
-            log.debug("  [S->C] PONG from server")
-
-        for um in msg.user_messages:
-            log.info(f"  [S->C] USER_MESSAGE: type={um.message_type} "
-                     f"subject='{um.subject}' text='{um.text}'")
-
-        for ir in msg.information_reports:
-            log.info(f"  [S->C] INFORMATION_REPORT: id={ir.id} "
-                     f"status={ir.status_code} complete={ir.is_report_complete} "
-                     f"text='{ir.text_message}'")
-            if ir.HasField("symbol_resolution_report"):
-                srr = ir.symbol_resolution_report
-                try:
-                    cm = srr.contract_metadata
-                    log.info(f"    SYMBOL: contract_id={cm.contract_id} "
-                             f"symbol='{cm.contract_symbol}' cqg='{cm.cqg_contract_symbol}' "
-                             f"desc='{cm.description}' "
-                             f"tick={cm.tick_size} tickval={cm.tick_value}")
-                except Exception as e:
-                    log.debug(f"    SYMBOL decode skipped: {e}")
-            if ir.HasField("accounts_report"):
-                for brok in ir.accounts_report.brokerages:
-                    log.info(f"    BROKERAGE: id={brok.id} name='{brok.name}'")
-                    for ss in brok.sales_series:
-                        for acct in ss.accounts:
-                            try:
-                                brok_id = acct.brokerage_account_id
-                            except Exception:
-                                brok_id = '?'
-                            log.info(f"      ACCOUNT: id={acct.account_id} "
-                                     f"name='{acct.name}' brok_id='{brok_id}'")
-
-        for s in msg.market_data_subscription_statuses:
-            level = logging.INFO if s.status_code == 0 else logging.WARNING
-            log.log(level, f"  [S->C] MKT_DATA_STATUS: contract_id={s.contract_id} "
-                           f"status_code={s.status_code} level={s.level} "
-                           f"text='{s.text_message}'")
-
-        for rtd in msg.real_time_market_data:
-            log.debug(f"  [S->C] REAL_TIME_DATA: contract_id={rtd.contract_id} "
-                      f"snapshot={rtd.is_snapshot} quotes={len(rtd.quotes)}")
-
-        for tbr in msg.time_bar_reports:
-            level = logging.INFO if tbr.status_code == 0 else logging.ERROR
-            log.log(level, f"  [S->C] TIME_BAR_REPORT: request_id={tbr.request_id} "
-                           f"status={tbr.status_code} bars={len(tbr.time_bars)} "
-                           f"complete={tbr.is_report_complete} "
-                           f"reached_start={tbr.reached_start_of_data} "
-                           f"text='{tbr.text_message}'")
-
-        for nbr in msg.non_timed_bar_reports:
-            level = logging.INFO if nbr.status_code == 0 else logging.ERROR
-            log.log(level, f"  [S->C] NON_TIMED_BAR_REPORT: request_id={nbr.request_id} "
-                           f"status={nbr.status_code} bars={len(nbr.non_timed_bars)} "
-                           f"complete={nbr.is_report_complete} text='{nbr.text_message}'")
-
-        for tsr in msg.time_and_sales_reports:
-            log.debug(f"  [S->C] TIME_AND_SALES_REPORT: request_id={tsr.request_id} "
-                      f"result_code={tsr.result_code} ticks={len(tsr.quotes)} "
-                      f"complete={tsr.is_report_complete} text='{tsr.text_message}'")
-
-        for os_ in msg.order_statuses:
-            log.info(f"  [S->C] ORDER_STATUS: order_id={os_.order_id}")
-        for ps in msg.position_statuses:
-            log.info(f"  [S->C] POSITION_STATUS: account_id={ps.account_id}")
-
-    except Exception as e:
-        log.error(f"  [S->C] Thread logger failed: {e}")
+            if r.result_code == 0 and r.base_time:
+                _base_time_epoch_ms[0] = _parse_base_time(r.base_time)
+                log.info(f"  [TIMEBAR] Captured base_time epoch: {_base_time_epoch_ms[0]}")
+    except Exception:
+        pass
+    finally:
+        _logon_captured[0] = True
 
 
 # ─── Server PING watchdog ──────────────────────────────────────────────────────
@@ -771,7 +676,7 @@ async def handle(client_r, client_w):
     stop_event = asyncio.Event()
 
     t1 = asyncio.create_task(forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=remaining, http_done=http_done, is_historical=is_historical))
-    t2 = asyncio.create_task(forward_cqg_to_client(cqg_r, client_w, is_historical=is_historical))
+    t2 = asyncio.create_task(forward_cqg_to_client(cqg_r, client_w, is_historical=is_historical, last_msg_time=last_server_msg_time))
 
     # Start watchdog if this is a CQG (non-historical) connection
     t3 = None

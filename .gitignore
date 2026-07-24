@@ -69,3 +69,7 @@ creds.dat
 *.tmp
 *.bak
 archive/
+
+# === PyInstaller specs / build artifacts ===
+*.spec
+proxy/DeepCharts*.exe

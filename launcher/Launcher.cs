@@ -33,17 +33,21 @@ class DeepChartsApp
 class MainForm : Form
 {
     string BaseDir;
+    string DataDir;
     string PythonExe;
+    bool IsNewVersion;
     Process ProxyProc;
     Process HistProc;
     Process BridgeProc;
-    Process CoreProc;
+    Process AppProc;
+    int AppRestartCount;
+    bool AppManuallyLaunched;
     System.Windows.Forms.Timer HealthTimer;
     System.Windows.Forms.Timer LogTimer;
     TextBox TxtLog;
     Label LblProxy;
-    Label LblBridge;
-    Label LblCore;
+    Label LblHistSrv;
+    Label LblApp;
     Label LblCQG;
     Button BtnStart;
     Button BtnStop;
@@ -51,13 +55,21 @@ class MainForm : Form
     bool Running;
     string SavedUser;
     string SavedPass;
-    int ProxyPid;
-    int HistPid;
     string LastLogPath;
     long LastLogOffset;
+    int LauncherPid;
+    NotifyIcon TrayIcon;
+
     public MainForm()
     {
         BaseDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        LauncherPid = Process.GetCurrentProcess().Id;
+        DataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DeepCharts");
+        Directory.CreateDirectory(DataDir);
+        Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
+
         this.Text = "DeepCharts Portable";
         this.Size = new Size(720, 540);
         this.MinimumSize = new Size(600, 400);
@@ -65,6 +77,8 @@ class MainForm : Form
         this.Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
         this.FormClosing += MainForm_FormClosing;
 
+        IsNewVersion = File.Exists(Path.Combine(BaseDir, "app", "Deepchart.exe"))
+                    && !File.Exists(Path.Combine(BaseDir, "app", "Deepchart.Core.exe"));
         PythonExe = FindPython();
         LoadCreds();
 
@@ -93,13 +107,13 @@ class MainForm : Form
         statusPanel.AutoSize = true;
 
         LblProxy = MakeStatus("Proxy");
-        LblBridge = MakeStatus("Bridge");
-        LblCore = MakeStatus("Core");
+        LblHistSrv = MakeStatus("HistSrv");
+        LblApp = MakeStatus(IsNewVersion ? "App" : "Core");
         LblCQG = MakeStatus("CQG");
 
         statusPanel.Controls.Add(LblProxy);
-        statusPanel.Controls.Add(LblBridge);
-        statusPanel.Controls.Add(LblCore);
+        statusPanel.Controls.Add(LblHistSrv);
+        statusPanel.Controls.Add(LblApp);
         statusPanel.Controls.Add(LblCQG);
         tbl.Controls.Add(statusPanel);
 
@@ -144,8 +158,33 @@ class MainForm : Form
         tbl.Controls.Add(btnPanel);
 
         this.Controls.Add(tbl);
-        Log("DeepCharts Portable v1.0");
+
+        TrayIcon = new NotifyIcon();
+        TrayIcon.Icon = this.Icon;
+        TrayIcon.Text = "DeepCharts Portable";
+        TrayIcon.Visible = true;
+        TrayIcon.DoubleClick += (s, e) => {
+            this.Show();
+            this.WindowState = FormWindowState.Normal;
+            this.BringToFront();
+        };
+        TrayIcon.ContextMenuStrip = new ContextMenuStrip();
+        TrayIcon.ContextMenuStrip.Items.Add("Show", null, (s, e) => {
+            this.Show();
+            this.WindowState = FormWindowState.Normal;
+            this.BringToFront();
+        });
+        TrayIcon.ContextMenuStrip.Items.Add("Exit", null, (s, e) => {
+            TrayIcon.Visible = false;
+            Running = false;
+            StopAll();
+            Application.Exit();
+        });
+
+        Log("DeepCharts Portable v1.3");
         Log("Base: " + BaseDir);
+        Log("Data: " + DataDir);
+        Log("Version: " + (IsNewVersion ? "v15.6.7 (new)" : "legacy"));
         Log("Python: " + (PythonExe ?? "NOT FOUND"));
 
         HealthTimer = new System.Windows.Forms.Timer();
@@ -168,7 +207,13 @@ class MainForm : Form
         if (Running)
         {
             e.Cancel = true;
+            this.WindowState = FormWindowState.Minimized;
             this.Hide();
+            TrayIcon.ShowBalloonTip(1000, "DeepCharts Portable", "Running in background. Double-click tray icon to restore.", ToolTipIcon.Info);
+        }
+        else
+        {
+            TrayIcon.Visible = false;
         }
     }
 
@@ -222,23 +267,12 @@ class MainForm : Form
             }
             catch { }
         }
-        string localPy = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Programs", "Python");
-        if (Directory.Exists(localPy))
-        {
-            foreach (string d in Directory.GetDirectories(localPy, "Python3*"))
-            {
-                string exe = Path.Combine(d, "python.exe");
-                if (File.Exists(exe)) return exe;
-            }
-        }
         return null;
     }
 
     void LoadCreds()
     {
-        string credFile = Path.Combine(BaseDir, "creds.dat");
+        string credFile = Path.Combine(DataDir, "creds.dat");
         if (!File.Exists(credFile)) return;
         try
         {
@@ -263,9 +297,10 @@ class MainForm : Form
                 Encoding.UTF8.GetBytes(user + "\0" + pass),
                 null,
                 DataProtectionScope.CurrentUser);
-            File.WriteAllBytes(Path.Combine(BaseDir, "creds.dat"), data);
+            File.WriteAllBytes(Path.Combine(DataDir, "creds.dat"), data);
             SavedUser = user;
             SavedPass = pass;
+            Log("Credentials saved for: " + user);
         }
         catch (Exception ex)
         {
@@ -312,9 +347,6 @@ class MainForm : Form
         f.Controls.Add(btnSave);
         f.Controls.Add(btnSkip);
 
-        string capturedUser = tbUser.Text;
-        string capturedPass = tbPass.Text;
-
         btnSave.Click += (sender, e) =>
         {
             SaveCreds(tbUser.Text.Trim(), tbPass.Text);
@@ -346,11 +378,6 @@ class MainForm : Form
     void AutoStart()
     {
         Thread.Sleep(500);
-        if (PythonExe == null)
-        {
-            Log("ERROR: Python 3 not found. Run scripts\\install.ps1 as Admin first.");
-            return;
-        }
         if (!string.IsNullOrEmpty(SavedUser))
             Log("Credentials saved for: " + SavedUser);
         KillOld();
@@ -360,21 +387,20 @@ class MainForm : Form
 
     void KillOld()
     {
-        foreach (Process proc in Process.GetProcessesByName("python"))
-        {
-            try { proc.Kill(); Log("Killed old python PID " + proc.Id); }
-            catch { }
-        }
-        string[] names = new string[] { "VolumetricaBridge", "BridgeWrapper", "Deepchart.Core" };
+        string[] names = new string[] {
+            "VolumetricaBridge", "BridgeWrapper", "Deepchart.Core",
+            "DeepChartsProxy", "DeepChartsHistServer"
+        };
         foreach (string name in names)
         {
             foreach (Process proc in Process.GetProcessesByName(name))
             {
-                try { proc.Kill(); Log("Killed old " + name + " PID " + proc.Id); }
+                if (proc.Id == LauncherPid) continue;
+                try { proc.Kill(); Log("Killed stale " + name + " PID " + proc.Id); }
                 catch { }
             }
         }
-        Thread.Sleep(2000);
+        Thread.Sleep(1000);
     }
 
     void SetEnv()
@@ -383,134 +409,390 @@ class MainForm : Form
         {
             Environment.SetEnvironmentVariable("CQG_USERNAME", SavedUser, EnvironmentVariableTarget.Process);
             Environment.SetEnvironmentVariable("CQG_PASSWORD", SavedPass, EnvironmentVariableTarget.Process);
-            Log("CQG_USERNAME set (len=" + SavedUser.Length + ")");
+            Log("CQG env set (user=" + SavedUser + ", len=" + SavedUser.Length + ")");
         }
     }
 
     void StartAll()
     {
         if (Running) return;
+
+        string histBundle = Path.Combine(BaseDir, "proxy", "DeepChartsHistServer", "DeepChartsHistServer.exe");
+        string proxyBundle = Path.Combine(BaseDir, "proxy", "DeepChartsProxy", "DeepChartsProxy.exe");
         string proxyDir = Path.Combine(BaseDir, "proxy", "mitm");
         string histScript = Path.Combine(proxyDir, "vol_hist_server.py");
         string bridgeProxy = Path.Combine(proxyDir, "bridge_mitm_proxy.py");
 
-        if (!File.Exists(histScript) || !File.Exists(bridgeProxy))
+        bool useBundles = File.Exists(histBundle) && File.Exists(proxyBundle);
+        bool useScripts = !useBundles && File.Exists(histScript) && File.Exists(bridgeProxy);
+
+        if (!useBundles && !useScripts)
         {
-            Log("Proxy scripts not found at " + proxyDir);
+            Log("ERROR: No proxy found (bundles or scripts)");
             return;
         }
 
         try
         {
             SetEnv();
-            HistProc = StartHidden(PythonExe, "\"" + histScript + "\"", proxyDir);
-            HistPid = HistProc.Id;
-            Log("vol_hist_server started, PID: " + HistPid);
-            Thread.Sleep(2000);
 
-            ProxyProc = StartHidden(PythonExe, "\"" + bridgeProxy + "\"", proxyDir);
-            ProxyPid = ProxyProc.Id;
-            Log("bridge_mitm_proxy started, PID: " + ProxyPid);
+            if (useBundles)
+            {
+                Log("[START] HistServer bundle: " + histBundle);
+                HistProc = StartHidden(histBundle, "", Path.GetDirectoryName(histBundle));
+                Log("[START] HistServer PID: " + HistProc.Id);
+                Thread.Sleep(3000);
+
+                if (HistProc.HasExited)
+                {
+                    Log("ERROR: HistServer exited immediately (exit=" + HistProc.ExitCode + ") — check logs");
+                    string logDir = FindLogDir();
+                    if (logDir != null)
+                    {
+                        string hlog = Path.Combine(logDir, "vol_hist_" + DateTime.Now.ToString("yyyyMMdd") + "*.log");
+                        string[] hfiles = Directory.GetFiles(logDir, "vol_hist_" + DateTime.Now.ToString("yyyyMMdd") + "*.log");
+                        if (hfiles.Length > 0)
+                        {
+                            string tail = ReadTail(hfiles[hfiles.Length - 1], 2000);
+                            Log("[HIST LOG TAIL] " + tail);
+                        }
+                    }
+                    return;
+                }
+                Log("[START] HistServer OK — port 12010 listening: " + IsPortOpen(12010));
+
+                Log("[START] Proxy bundle: " + proxyBundle);
+                ProxyProc = StartHidden(proxyBundle, "", Path.GetDirectoryName(proxyBundle));
+                Log("[START] Proxy PID: " + ProxyProc.Id);
+                Thread.Sleep(3000);
+
+                if (ProxyProc.HasExited)
+                {
+                    Log("ERROR: Proxy exited immediately (exit=" + ProxyProc.ExitCode + ") — check logs");
+                    string logDir = FindLogDir();
+                    if (logDir != null)
+                    {
+                        string[] pfiles = Directory.GetFiles(logDir, "bridge_mitm_" + DateTime.Now.ToString("yyyyMMdd") + "*.log");
+                        if (pfiles.Length > 0)
+                        {
+                            string tail = ReadTail(pfiles[pfiles.Length - 1], 2000);
+                            Log("[PROXY LOG TAIL] " + tail);
+                        }
+                    }
+                    return;
+                }
+                Log("[START] Proxy OK — port 443 listening: " + IsPortOpen(443));
+            }
+            else
+            {
+                Log("[START] Python scripts mode");
+                HistProc = StartHidden(PythonExe, "\"" + histScript + "\"", proxyDir);
+                Log("[START] vol_hist PID: " + HistProc.Id);
+                Thread.Sleep(2000);
+                ProxyProc = StartHidden(PythonExe, "\"" + bridgeProxy + "\"", proxyDir);
+                Log("[START] proxy PID: " + ProxyProc.Id);
+            }
 
             if (!WaitForPorts(30))
             {
-                Log("Ports 443/12010 not ready after 30s!");
+                Log("ERROR: Ports 443/12010 not ready after 30s — aborting");
                 StopAll();
                 return;
             }
-            Log("Proxies ready (443, 12010)");
+            Log("[START] All ports ready");
 
-            string bridgeExe = Path.Combine(BaseDir, "app", "bridge", "VolumetricaBridge.exe");
-            string wrapperExe = Path.Combine(BaseDir, "app", "BridgeWrapper.exe");
-            if (File.Exists(bridgeExe))
+            string appDir = Path.Combine(BaseDir, "app");
+            string newApp = Path.Combine(appDir, "Deepchart.exe");
+            string oldApp = Path.Combine(BaseDir, "app", "Deepchart.Core.exe");
+            string bridgeExe = Path.Combine(appDir, "bridge", "VolumetricaBridge.exe");
+            string wrapperExe = Path.Combine(appDir, "BridgeWrapper.exe");
+
+            if (File.Exists(newApp))
             {
-                if (File.Exists(wrapperExe))
-                {
-                    BridgeProc = StartHidden(wrapperExe, "--wait", Path.Combine(BaseDir, "app", "bridge"));
-                    Log("Bridge started via wrapper, PID: " + BridgeProc.Id);
-                }
-                else
-                {
-                    BridgeProc = StartHidden(bridgeExe, "", Path.Combine(BaseDir, "app", "bridge"));
-                    Log("Bridge started directly, PID: " + BridgeProc.Id);
-                }
+                Log("[START] v15.6.7 mode — launching " + newApp);
+                Log("[START] Working dir: " + appDir);
+                AppRestartCount = 0;
+                AppManuallyLaunched = true;
+                LaunchApp(newApp, appDir);
             }
-            Thread.Sleep(3000);
-
-            string coreExe = Path.Combine(BaseDir, "app", "Deepchart.Core.exe");
-            if (File.Exists(coreExe))
+            else if (File.Exists(oldApp))
             {
-                ProcessStartInfo corePsi = new ProcessStartInfo(coreExe);
-                corePsi.WorkingDirectory = Path.GetDirectoryName(coreExe);
-                corePsi.UseShellExecute = true;
-                CoreProc = Process.Start(corePsi);
-                Log("Core started, PID: " + CoreProc.Id);
+                Log("[START] Legacy mode — starting bridge + Core");
+                AppManuallyLaunched = true;
+                if (File.Exists(bridgeExe))
+                {
+                    string wd = Path.Combine(appDir, "bridge");
+                    if (File.Exists(wrapperExe))
+                    {
+                        BridgeProc = StartHidden(wrapperExe, "--wait", wd);
+                        Log("[START] Bridge wrapper PID: " + BridgeProc.Id);
+                    }
+                    else
+                    {
+                        BridgeProc = StartHidden(bridgeExe, "", wd);
+                        Log("[START] Bridge PID: " + BridgeProc.Id);
+                    }
+                }
+                Thread.Sleep(3000);
+                Log("[START] Launching Core: " + oldApp);
+                LaunchApp(oldApp, appDir);
+            }
+            else
+            {
+                Log("ERROR: No app found in " + appDir);
+                StopAll();
+                return;
             }
 
             Running = true;
+            AppRestartCount = 0;
             this.BeginInvoke((MethodInvoker)delegate
             {
                 BtnStart.Enabled = false;
                 BtnStop.Enabled = true;
             });
-            Log("=== DeepCharts running ===");
+            Log("=== All services started ===");
         }
         catch (Exception ex)
         {
-            Log("Start error: " + ex.Message);
+            Log("FATAL START ERROR: " + ex.Message);
+            Log(ex.StackTrace);
             StopAll();
+        }
+    }
+
+    void LaunchApp(string exe, string workDir)
+    {
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(exe);
+            psi.WorkingDirectory = workDir;
+            psi.UseShellExecute = true;
+            AppProc = Process.Start(psi);
+            Log("[APP] Launched PID: " + AppProc.Id + " — " + exe);
+
+            if (IsNewVersion)
+            {
+                Thread.Sleep(5000);
+                if (AppProc.HasExited)
+                {
+                    Log("[APP] Bootstrapper exited (exit=" + AppProc.ExitCode + ") — .NET 10 app running as child");
+                    AppProc = null;
+                    FindAndTrackAppChild(workDir);
+                }
+                else
+                {
+                    Log("[APP] Bootstrapper still alive after 5s (PID " + AppProc.Id + ")");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("[APP] Launch failed: " + ex.Message);
+        }
+    }
+
+    void FindAndTrackAppChild(string appDir)
+    {
+        try
+        {
+            Process[] deepchartProcs = Process.GetProcessesByName("Deepchart");
+            foreach (Process p in deepchartProcs)
+            {
+                if (p.Id == LauncherPid) continue;
+                try
+                {
+                    string path = "";
+                    try { path = p.MainModule.FileName; }
+                    catch { path = "(access denied)"; }
+                    Log("[APP] Found Deepchart process PID " + p.Id + " — " + path);
+
+                    if (path.Contains("app") && !p.HasExited)
+                    {
+                        AppProc = p;
+                        Log("[APP] Tracking child process PID " + p.Id);
+                        return;
+                    }
+                }
+                catch { }
+            }
+
+            Process[] allProcs = Process.GetProcesses();
+            foreach (Process p in allProcs)
+            {
+                try
+                {
+                    string name = p.ProcessName;
+                    if (name.Contains("Deepchart") || name.Contains("deepchart"))
+                    {
+                        if (p.Id == LauncherPid) continue;
+                        try
+                        {
+                            string path = p.MainModule.FileName;
+                            if (!p.HasExited)
+                            {
+                                Log("[APP] Found candidate PID " + p.Id + " (" + name + ") — " + path);
+                                AppProc = p;
+                                return;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+            Log("[APP] No child process found — app may have a UI waiting (license/login)");
+        }
+        catch (Exception ex)
+        {
+            Log("[APP] FindAndTrackAppChild error: " + ex.Message);
         }
     }
 
     void StopAll()
     {
-        Process[] procs = new Process[] { CoreProc, BridgeProc, ProxyProc, HistProc };
-        foreach (Process p in procs)
+        Log("[STOP] Stopping all services...");
+
+        if (ProxyProc != null && !ProxyProc.HasExited)
         {
-            if (p != null && !p.HasExited)
+            try { ProxyProc.Kill(); ProxyProc.WaitForExit(3000); Log("[STOP] Proxy killed"); } catch { }
+        }
+        if (HistProc != null && !HistProc.HasExited)
+        {
+            try { HistProc.Kill(); HistProc.WaitForExit(3000); Log("[STOP] HistServer killed"); } catch { }
+        }
+        if (BridgeProc != null && !BridgeProc.HasExited)
+        {
+            try { BridgeProc.Kill(); BridgeProc.WaitForExit(3000); Log("[STOP] Bridge killed"); } catch { }
+        }
+
+        string[] appNames = IsNewVersion
+            ? new string[] { "Deepchart" }
+            : new string[] { "Deepchart.Core", "VolumetricaBridge", "BridgeWrapper" };
+        foreach (string name in appNames)
+        {
+            foreach (Process proc in Process.GetProcessesByName(name))
             {
-                try { p.Kill(); p.WaitForExit(3000); }
+                if (proc.Id == LauncherPid) continue;
+                try
+                {
+                    Log("[STOP] Killing " + name + " PID " + proc.Id);
+                    proc.Kill();
+                    proc.WaitForExit(2000);
+                }
                 catch { }
             }
         }
-        CoreProc = null; BridgeProc = null; ProxyProc = null; HistProc = null;
+
+        ProxyProc = null;
+        HistProc = null;
+        BridgeProc = null;
+        AppProc = null;
+        AppRestartCount = 0;
         Running = false;
         this.BeginInvoke((MethodInvoker)delegate
         {
             BtnStart.Enabled = true;
             BtnStop.Enabled = false;
         });
-        Log("=== Stopped ===");
+        Log("=== All services stopped ===");
+    }
+
+    bool IsProcessAlive(Process p)
+    {
+        if (p == null) return false;
+        try { return !p.HasExited; }
+        catch { return false; }
+    }
+
+    bool IsAppRunning()
+    {
+        if (IsProcessAlive(AppProc))
+            return true;
+
+        try
+        {
+            string[] names = IsNewVersion
+                ? new string[] { "Deepchart" }
+                : new string[] { "Deepchart.Core" };
+            foreach (string name in names)
+            {
+                foreach (Process proc in Process.GetProcessesByName(name))
+                {
+                    if (proc.Id == LauncherPid) continue;
+                    if (!proc.HasExited)
+                    {
+                        AppProc = proc;
+                        Log("[HEALTH] Found running app PID " + proc.Id);
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    int CountProxyConnections()
+    {
+        try
+        {
+            string logDir = FindLogDir();
+            if (logDir == null) return 0;
+            string[] files = Directory.GetFiles(logDir, "bridge_mitm_*.log");
+            if (files.Length == 0) return 0;
+            string latest = files[0];
+            foreach (string f in files)
+            {
+                if (File.GetLastWriteTime(f) > File.GetLastWriteTime(latest)) latest = f;
+            }
+            string content = File.ReadAllText(latest, Encoding.UTF8);
+            int count = 0;
+            foreach (string line in content.Split('\n'))
+            {
+                if (line.Contains("[+] Connected") || line.Contains("[C->S] WebSocket") || line.Contains("login_success"))
+                    count++;
+            }
+            return count;
+        }
+        catch { return 0; }
     }
 
     void HealthTimer_Tick(object sender, EventArgs e)
     {
-        bool proxyOk = ProxyProc != null && !ProxyProc.HasExited;
-        bool bridgeOk = BridgeProc != null && !BridgeProc.HasExited;
-        bool coreOk = CoreProc != null && !CoreProc.HasExited;
-        SetStatus(LblProxy, proxyOk);
-        SetStatus(LblBridge, bridgeOk);
-        SetStatus(LblCore, coreOk);
-        SetStatus(LblCQG, Running && proxyOk);
+        bool proxyOk = IsProcessAlive(ProxyProc);
+        bool histOk = IsProcessAlive(HistProc);
+        bool appOk = IsAppRunning();
+        bool port443 = IsPortOpen(443);
+        bool port12010 = IsPortOpen(12010);
+        bool hasCqgTraffic = Running && CountProxyConnections() > 0;
 
-        if (Running)
+        SetStatus(LblProxy, Running && proxyOk && port443);
+        SetStatus(LblHistSrv, Running && histOk && port12010);
+        SetStatus(LblApp, Running && appOk);
+        SetStatus(LblCQG, Running && proxyOk && hasCqgTraffic);
+
+        if (!Running) return;
+
+        if (!proxyOk && ProxyProc != null && !ProxyProc.HasExited == false)
         {
-            if (!proxyOk && ProxyProc != null)
+            if (proxyOk == false && ProxyProc != null)
             {
-                Log("[!] Proxy crashed — restarting...");
+                Log("[!] Proxy crashed (exit=" + ProxyProc.ExitCode + ") — restarting...");
                 ProxyProc = null;
                 Thread restart = new Thread(RestartProxy);
                 restart.IsBackground = true;
                 restart.Start();
             }
-            if (!bridgeOk && BridgeProc != null)
-            {
-                Log("[!] Bridge crashed — restarting...");
-                BridgeProc = null;
-                Thread restart = new Thread(RestartBridge);
-                restart.IsBackground = true;
-                restart.Start();
-            }
+        }
+
+        if (!histOk && HistProc != null)
+        {
+            Log("[!] HistServer crashed — restarting...");
+            HistProc = null;
+            Thread restart = new Thread(RestartHist);
+            restart.IsBackground = true;
+            restart.Start();
         }
     }
 
@@ -518,32 +800,53 @@ class MainForm : Form
     {
         try
         {
-            string proxyDir = Path.Combine(BaseDir, "proxy", "mitm");
-            string bridgeProxy = Path.Combine(proxyDir, "bridge_mitm_proxy.py");
-            ProxyProc = StartHidden(PythonExe, "\"" + bridgeProxy + "\"", proxyDir);
-            ProxyPid = ProxyProc.Id;
-            Log("Proxy restarted, PID: " + ProxyPid);
-        }
-        catch (Exception ex)
-        {
-            Log("Proxy restart failed: " + ex.Message);
-        }
-    }
-
-    void RestartBridge()
-    {
-        try
-        {
-            string bridgeExe = Path.Combine(BaseDir, "app", "bridge", "VolumetricaBridge.exe");
-            if (File.Exists(bridgeExe))
+            string proxyBundle = Path.Combine(BaseDir, "proxy", "DeepChartsProxy", "DeepChartsProxy.exe");
+            if (File.Exists(proxyBundle))
             {
-                BridgeProc = StartHidden(bridgeExe, "", Path.Combine(BaseDir, "app", "bridge"));
-                Log("Bridge restarted, PID: " + BridgeProc.Id);
+                ProxyProc = StartHidden(proxyBundle, "", Path.GetDirectoryName(proxyBundle));
+                Log("[RESTART] Proxy PID: " + ProxyProc.Id);
+            }
+            else if (PythonExe != null)
+            {
+                string proxyDir = Path.Combine(BaseDir, "proxy", "mitm");
+                string bridgeProxy = Path.Combine(proxyDir, "bridge_mitm_proxy.py");
+                if (File.Exists(bridgeProxy))
+                {
+                    ProxyProc = StartHidden(PythonExe, "\"" + bridgeProxy + "\"", proxyDir);
+                    Log("[RESTART] Proxy (script) PID: " + ProxyProc.Id);
+                }
             }
         }
         catch (Exception ex)
         {
-            Log("Bridge restart failed: " + ex.Message);
+            Log("[RESTART] Proxy failed: " + ex.Message);
+        }
+    }
+
+    void RestartHist()
+    {
+        try
+        {
+            string histBundle = Path.Combine(BaseDir, "proxy", "DeepChartsHistServer", "DeepChartsHistServer.exe");
+            if (File.Exists(histBundle))
+            {
+                HistProc = StartHidden(histBundle, "", Path.GetDirectoryName(histBundle));
+                Log("[RESTART] HistServer PID: " + HistProc.Id);
+            }
+            else if (PythonExe != null)
+            {
+                string proxyDir = Path.Combine(BaseDir, "proxy", "mitm");
+                string histScript = Path.Combine(proxyDir, "vol_hist_server.py");
+                if (File.Exists(histScript))
+                {
+                    HistProc = StartHidden(PythonExe, "\"" + histScript + "\"", proxyDir);
+                    Log("[RESTART] HistServer (script) PID: " + HistProc.Id);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("[RESTART] HistServer failed: " + ex.Message);
         }
     }
 
@@ -575,7 +878,53 @@ class MainForm : Form
         psi.WorkingDirectory = wd;
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;
-        return Process.Start(psi);
+        psi.RedirectStandardError = true;
+        psi.RedirectStandardOutput = true;
+        Process p = Process.Start(psi);
+        Thread errThread = new Thread(() => {
+            try
+            {
+                using (StreamReader reader = p.StandardError)
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        string trimmed = line.Trim();
+                        if (trimmed.Length > 0)
+                            AppendLog("[STDERR] " + trimmed);
+                    }
+                }
+            }
+            catch { }
+        });
+        errThread.IsBackground = true;
+        errThread.Start();
+        return p;
+    }
+
+    string FindLogDir()
+    {
+        string localLogs = Path.Combine(DataDir, "logs");
+        if (Directory.Exists(localLogs)) return localLogs;
+        string baseLogs = Path.Combine(BaseDir, "logs");
+        if (Directory.Exists(baseLogs)) return baseLogs;
+        return null;
+    }
+
+    string ReadTail(string path, int bytes)
+    {
+        try
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                int len = (int)Math.Min(bytes, fs.Length);
+                fs.Seek(-len, SeekOrigin.End);
+                byte[] buf = new byte[len];
+                int read = fs.Read(buf, 0, len);
+                return Encoding.UTF8.GetString(buf, 0, read);
+            }
+        }
+        catch (Exception ex) { return "(read error: " + ex.Message + ")"; }
     }
 
     void LogTimer_Tick(object sender, EventArgs e)
@@ -583,17 +932,15 @@ class MainForm : Form
         if (!Running) return;
         try
         {
-            string logDir = Path.Combine(BaseDir, "logs");
-            if (!Directory.Exists(logDir)) return;
+            string logDir = FindLogDir();
+            if (logDir == null) return;
             string[] files = Directory.GetFiles(logDir, "bridge_mitm_*.log");
             if (files.Length == 0) return;
 
             string latest = files[0];
             foreach (string f in files)
             {
-                FileInfo fi = new FileInfo(f);
-                FileInfo li = new FileInfo(latest);
-                if (fi.LastWriteTime > li.LastWriteTime) latest = f;
+                if (File.GetLastWriteTime(f) > File.GetLastWriteTime(latest)) latest = f;
             }
 
             FileInfo info = new FileInfo(latest);
@@ -631,7 +978,8 @@ class MainForm : Form
     {
         if (TxtLog.InvokeRequired)
         {
-            TxtLog.BeginInvoke((MethodInvoker)delegate { AppendLog(msg); });
+            try { TxtLog.BeginInvoke((MethodInvoker)delegate { AppendLog(msg); }); }
+            catch { }
             return;
         }
         TxtLog.AppendText(msg + Environment.NewLine);
@@ -644,5 +992,12 @@ class MainForm : Form
     void Log(string msg)
     {
         AppendLog(DateTime.Now.ToString("HH:mm:ss") + " " + msg);
+        try
+        {
+            string logFile = Path.Combine(DataDir, "launcher.log");
+            using (StreamWriter sw = new StreamWriter(logFile, true))
+                sw.WriteLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg);
+        }
+        catch { }
     }
 }

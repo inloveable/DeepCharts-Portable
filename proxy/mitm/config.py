@@ -83,13 +83,25 @@ TARGET_CLIENT_VERSION = os.environ.get("TARGET_CLIENT_VERSION", "7.0.238")
 CQG_USERNAME = os.environ.get("CQG_USERNAME", "")
 CQG_PASSWORD = os.environ.get("CQG_PASSWORD", "")
 
-CA_DIR = os.environ.get("CA_DIR", os.path.join(REPO_ROOT, "certs", "mitm_ca"))
+_LOCAL_APP_DATA = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+_APP_DATA = os.environ.get("APPDATA", os.path.expanduser("~"))
+_PROGRAM_DATA = os.environ.get("PROGRAMDATA", os.path.join(os.environ.get("SYSTEMROOT", "C:\\Windows"), "ProgramData"))
+
+_CA_SEARCH = [
+    os.path.join(REPO_ROOT, "certs", "mitm_ca"),
+    os.path.join(_PROGRAM_DATA, "DeepCharts", "certs", "mitm_ca"),
+]
+CA_DIR = os.environ.get("CA_DIR", next((d for d in _CA_SEARCH if os.path.isdir(d)), _CA_SEARCH[0]))
 CA_CERT = os.environ.get("CA_CERT", os.path.join(CA_DIR, "ca.pem"))
 CA_KEY = os.environ.get("CA_KEY", os.path.join(CA_DIR, "ca.key"))
 CERT = os.environ.get("CERT", os.path.join(CA_DIR, "cert.pem"))
 KEY_ENV = os.environ.get("KEY", os.path.join(CA_DIR, "key.pem"))
 
-LOG_DIR = os.environ.get("LOG_DIR", os.path.join(REPO_ROOT, "logs"))
+_LOG_SEARCH = [
+    os.path.join(_LOCAL_APP_DATA, "DeepCharts", "logs"),
+    os.path.join(REPO_ROOT, "logs"),
+]
+LOG_DIR = os.environ.get("LOG_DIR", next((d for d in _LOG_SEARCH if os.path.isdir(d)), _LOG_SEARCH[0]))
 
 BRIDGE_THREAD_POOL_WORKERS = int(os.environ.get("BRIDGE_THREAD_POOL_WORKERS", "4"))
 BRIDGE_LOCAL_MOCK_HOST = os.environ.get("BRIDGE_LOCAL_MOCK_HOST", "127.0.0.1")
