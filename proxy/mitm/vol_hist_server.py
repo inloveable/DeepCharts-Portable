@@ -9,7 +9,24 @@ import asyncio, logging, datetime, json, subprocess, zlib, os
 import websockets
 import config
 
+def cleanup_old_logs(log_dir: str, pattern: str, keep: int = 10):
+    """Remove old log files, keeping only the most recent `keep` files."""
+    try:
+        files = sorted(
+            (f for f in os.listdir(log_dir) if f.startswith(pattern.replace("*", ""))),
+            key=lambda f: os.path.getmtime(os.path.join(log_dir, f)),
+            reverse=True
+        )
+        for old in files[keep:]:
+            try:
+                os.remove(os.path.join(log_dir, old))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
 os.makedirs(config.LOG_DIR, exist_ok=True)
+cleanup_old_logs(config.LOG_DIR, "vol_hist_", keep=10)
 LOG_FILE = os.path.join(config.LOG_DIR, f"vol_hist_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
 
 logging.basicConfig(

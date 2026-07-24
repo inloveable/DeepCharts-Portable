@@ -63,9 +63,30 @@ KEY      = config.KEY_ENV
 
 log = logging.getLogger("bridge-mitm")
 
+def cleanup_old_logs(log_dir: str, pattern: str, keep: int = 10):
+    """Remove old log files, keeping only the most recent `keep` files."""
+    try:
+        files = sorted(
+            (f for f in os.listdir(log_dir) if f.startswith(pattern.replace("*", ""))),
+            key=lambda f: os.path.getmtime(os.path.join(log_dir, f)),
+            reverse=True
+        )
+        for old in files[keep:]:
+            try:
+                os.remove(os.path.join(log_dir, old))
+                log.info(f"[CLEANUP] Removed old log: {old}")
+            except Exception as e:
+                log.debug(f"[CLEANUP] Failed to remove {old}: {e}")
+    except Exception as e:
+        log.debug(f"[CLEANUP] Failed to clean old logs: {e}")
+
 def setup_logging():
     """Initialize logging at runtime (not import time)."""
     os.makedirs(config.LOG_DIR, exist_ok=True)
+    
+    # Cleanup old logs (keep last 10 sessions)
+    cleanup_old_logs(config.LOG_DIR, "bridge_mitm_", keep=10)
+    
     LOGFILE = os.path.join(config.LOG_DIR, f"bridge_mitm_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.log")
 
     log_level = getattr(logging, config.LOG_LEVEL.upper(), logging.DEBUG)

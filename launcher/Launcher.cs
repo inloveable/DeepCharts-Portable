@@ -734,29 +734,49 @@ if (File.Exists(newApp))
         return false;
     }
 
-    int CountProxyConnections()
+int CountProxyConnections()
+        {
+            try
+            {
+                string logDir = FindLogDir();
+                if (logDir == null) return 0;
+                string[] files = Directory.GetFiles(logDir, "bridge_mitm_*.log");
+                if (files.Length == 0) return 0;
+                string latest = files[0];
+                foreach (string f in files)
+                {
+                    if (File.GetLastWriteTime(f) > File.GetLastWriteTime(latest)) latest = f;
+                }
+                string content = File.ReadAllText(latest, Encoding.UTF8);
+                int count = 0;
+                foreach (string line in content.Split('\n'))
+                {
+                    if (line.Contains("[+] Connected") || line.Contains("[C->S] WebSocket") || line.Contains("login_success"))
+                        count++;
+                }
+                return count;
+            }
+            catch { return 0; }
+        }
+
+    bool IsCqgConnected()
     {
         try
         {
             string logDir = FindLogDir();
-            if (logDir == null) return 0;
+            if (logDir == null) return false;
             string[] files = Directory.GetFiles(logDir, "bridge_mitm_*.log");
-            if (files.Length == 0) return 0;
+            if (files.Length == 0) return false;
             string latest = files[0];
             foreach (string f in files)
             {
                 if (File.GetLastWriteTime(f) > File.GetLastWriteTime(latest)) latest = f;
             }
             string content = File.ReadAllText(latest, Encoding.UTF8);
-            int count = 0;
-            foreach (string line in content.Split('\n'))
-            {
-                if (line.Contains("[+] Connected") || line.Contains("[C->S] WebSocket") || line.Contains("login_success"))
-                    count++;
-            }
-            return count;
+            // Check for LOGON_RESULT with code=0 (successful CQG login)
+            return content.Contains("LOGON_RESULT: code=0");
         }
-        catch { return 0; }
+        catch { return false; }
     }
 
     void HealthTimer_Tick(object sender, EventArgs e)
@@ -767,11 +787,13 @@ if (File.Exists(newApp))
         bool portProxy = IsPortOpen(ProxyPort);
         bool portHist = IsPortOpen(HistPort);
         bool hasCqgTraffic = Running && CountProxyConnections() > 0;
+        bool cqgConnected = IsCqgConnected();
 
         SetStatus(LblProxy, Running && proxyOk && portProxy);
         SetStatus(LblHistSrv, Running && histOk && portHist);
         SetStatus(LblApp, Running && appOk);
-        SetStatus(LblCQG, Running && proxyOk && hasCqgTraffic);
+        // CQG status: green only if proxy is up AND CQG WebSocket is actually connected
+        SetStatus(LblCQG, Running && proxyOk && cqgConnected);
 
         if (!Running) return;
 
