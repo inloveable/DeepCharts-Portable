@@ -53,6 +53,7 @@ New-Item -ItemType Directory -Path $payloadDir -Force | Out-Null
 $cscArgs = @(
     "/target:winexe", "/platform:anycpu", "/nologo",
     "/out:$launcherOut",
+    "/win32icon:$(Join-Path $RepoRoot "app\deepchart_icon_dark.ico")",
     "/reference:System.Windows.Forms.dll",
     "/reference:System.Drawing.dll",
     "/reference:System.Security.dll",
