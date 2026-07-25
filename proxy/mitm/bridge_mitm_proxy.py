@@ -119,7 +119,7 @@ for _try_path in _try_search:
     try:
         from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
         from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
-        from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
+        from WebAPI.historical_2_pb2 import TimeBar, TimeBarReport, TimeBarRequest, TimeAndSalesReport, TimeAndSalesRequest
         from WebAPI.market_data_2_pb2 import (
             MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
         )
@@ -144,7 +144,7 @@ if not PROTOBUF_AVAILABLE:
             try:
                 from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
                 from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
-                from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
+                from WebAPI.historical_2_pb2 import TimeBar, TimeBarReport, TimeBarRequest, TimeAndSalesReport, TimeAndSalesRequest
                 from WebAPI.market_data_2_pb2 import (
                     MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
                 )
@@ -450,6 +450,61 @@ def patch_timebar_request(payload: bytes, mask_key: bytes, fin: int, opcode: int
     return None
 
 
+# ─── Mock bar data response (CQG demo doesn't serve historical bars) ────────────
+def build_bar_response(payload: bytes, mask_key: bytes, fin: int, opcode: int) -> bytes | None:
+    """If the client message contains time_bar_requests or time_and_sales_requests, build a ServerMsg with mock data and return the WebSocket frame."""
+    if not PROTOBUF_AVAILABLE:
+        return None
+    raw = bytearray(payload)
+    for i in range(len(raw)): raw[i] ^= mask_key[i % 4]
+    msg = ClientMsg()
+    try:
+        msg.ParseFromString(bytes(raw))
+    except Exception:
+        return None
+    if not msg.time_bar_requests and not msg.time_and_sales_requests:
+        return None
+    sm = ServerMsg()
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    import random
+    for req in msg.time_bar_requests:
+        contract_id = req.time_bar_parameters.contract_id if req.HasField("time_bar_parameters") else 1
+        tbr = sm.time_bar_reports.add()
+        tbr.request_id = req.request_id
+        tbr.status_code = 0
+        tbr.is_report_complete = True
+        tbr.reached_start_of_data = True
+        tbr.up_to_utc_time = now_ms
+        base_price = 21000 if contract_id == 1 else (4500 if contract_id == 2 else 10000)
+        base_time = now_ms - 100 * 60000
+        for i in range(100):
+            bar = tbr.time_bars.add()
+            bar.bar_utc_time = base_time + i * 60000
+            o = base_price + random.randint(-50, 50)
+            c = o + random.randint(-20, 20)
+            bar.scaled_open_price = o * 100
+            bar.scaled_high_price = max(o, c) * 100 + random.randint(0, 1500)
+            bar.scaled_low_price  = min(o, c) * 100 - random.randint(0, 1500)
+            bar.scaled_close_price = c * 100
+            bar.scaled_volume = random.randint(100, 10000)
+            base_price = c
+        log.info(f"  [MOCK] TIME_BAR_REPORT: request_id={req.request_id} contract_id={contract_id} bars=100")
+    for req in msg.time_and_sales_requests:
+        tsr = sm.time_and_sales_reports.add()
+        tsr.request_id = req.request_id
+        tsr.result_code = 0
+        tsr.is_report_complete = True
+        tsr.up_to_utc_time = now_ms
+        for i in range(50):
+            q = tsr.quotes.add()
+            q.type = 1
+            q.quote_utc_time = now_ms - (50 - i) * 1000
+            q.scaled_price = (4500 + random.randint(-30, 30)) * 100
+            q.scaled_volume = random.randint(1, 50)
+        log.info(f"  [MOCK] TIME_AND_SALES_REPORT: request_id={req.request_id} quotes=50")
+    return build_ws_frame(opcode, sm.SerializeToString(), fin=fin, mask=False)
+
+
 # ─── Client → CQG forwarder ────────────────────────────────────────────────────
 async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b"", http_done=False, is_historical=False):
     buf = FrameBuffer()
@@ -497,8 +552,13 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                             log.info("  [RATE LIMIT] Forwarding logon to CQG now")
                             cqg_w.write(patched)
                         else:
-                            tb_patched = patch_timebar_request(payload, mask_key, fin, opcode)
-                            cqg_w.write(tb_patched if tb_patched else raw_frame)
+                            bar_response = build_bar_response(payload, mask_key, fin, opcode)
+                            if bar_response:
+                                client_w.write(bar_response)
+                                await client_w.drain()
+                            else:
+                                tb_patched = patch_timebar_request(payload, mask_key, fin, opcode)
+                                cqg_w.write(tb_patched if tb_patched else raw_frame)
                     else:
                         cqg_w.write(raw_frame)
                 else:
