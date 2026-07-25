@@ -41,10 +41,10 @@ Write-Host "  Python: $python" -ForegroundColor Gray
 # ─── 0b. Install Python build dependencies ──────────────────────────────────────
 Write-Host "[0b/6] Installing Python build dependencies (pyinstaller, crypto, websockets, protobuf)..." -ForegroundColor White
 try {
-    & $python -m pip install pyinstaller cryptography websockets protobuf -q 2>&1 | Out-Null
+    $pipOut = & $python -m pip install pyinstaller cryptography websockets protobuf -q 2>&1
     Write-Host "  [+] Dependencies installed" -ForegroundColor Green
 } catch {
-    Write-Host "  [!] pip install warning: $_" -ForegroundColor Yellow
+    Write-Host "  [!] pip install warning (non-fatal): $($_.Exception.Message)" -ForegroundColor Yellow
     Write-Host "  Continuing anyway (may fail at PyInstaller step)" -ForegroundColor Yellow
 }
 

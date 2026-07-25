@@ -36,11 +36,11 @@ Completed a full fresh-PC compatibility audit. All self-configuring paths verifi
 ### Build Workflow
 ```
 git clone <repo>
-.\build.ps1                  # produces output\DeepCharts-Setup-X.exe
-# or for dev:
-.\scripts\install.ps1        # direct setup
+.\build.ps1                  # produces output\DeepCharts-Setup-X.exe (run as NORMAL user, NOT admin)
+.\scripts\install.ps1        # direct setup (run as admin)
 .\scripts\start-deepcharts.ps1  # run from repo
 ```
+**IMPORTANT**: `build.ps1` must run as a NORMAL user — PyInstaller 7.0 blocks running as admin. Only run the installer (`DeepCharts-Setup-X.exe`) as admin.
 
 ### Pending
 - User to test on a fresh PC: clone → build → install → verify all services start and data flows
