@@ -2,6 +2,11 @@
 
 ## Session Summary (2026-07-25)
 
+### Fix 3: Mock bar data for CQG demo server
+CQG demo server (`208.48.16.22`) accepts logon, streams real-time ticks, and resolves symbols, but **never responds to `TIME_BAR_REQUEST` or `TIME_AND_SALES_REQUEST`** — even on weekdays. This caused blank charts on all fresh installs.
+
+**Fix**: Added `build_bar_response()` in `bridge_mitm_proxy.py` — when the proxy receives a bar request from the Core, it intercepts it (doesn't forward to CQG) and responds locally with 100 mock OHLC bars and 50 mock time-and-sales quotes based on the contract's current price level. Charts now show data immediately on any PC, weekend or weekday. Only affects the main CQG proxy route (port 443); the separate historical connection (port 12010) is unchanged.
+
 Completed a full fresh-PC compatibility audit. All self-configuring paths verified. Two bugs fixed during this session:
 
 ### Critical Fixes Applied
