@@ -423,27 +423,8 @@ if ($csc) {
     Write-Host "  [!] C# compiler (csc.exe) not found"
 }
 
-# -- 6. Copy templates --
-Write-Host "[6/8] Copying templates and settings..."
-$tempsDir = Join-Path $root "userdata"
-$targetDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Deepchart"
-if (Test-Path $tempsDir) {
-    Get-ChildItem $tempsDir -Directory | ForEach-Object {
-        $dst = Join-Path $targetDir $_.Name
-        New-Item -ItemType Directory -Path $dst -Force | Out-Null
-        Get-ChildItem $_.FullName -File | ForEach-Object {
-            $tf = Join-Path $dst $_.Name
-            if (-not (Test-Path $tf)) { Copy-Item $_.FullName $tf; Write-Host "  [COPY] $($_.Name)" }
-        }
-    }
-    Get-ChildItem $tempsDir -File | ForEach-Object {
-        $tf = Join-Path $targetDir $_.Name
-        if (-not (Test-Path $tf)) { Copy-Item $_.FullName $tf; Write-Host "  [COPY] $($_.Name)" }
-    }
-    Write-Host "[+] Templates copied to $targetDir"
-} else {
-    Write-Host "  (userdata/ not found - run template backup first)"
-}
+# -- 6. Deploy userdata (handled by launcher's DeployUserData on first launch) --
+Write-Host "[6/8] Userdata will be auto-deployed by launcher on first run."
 
 # -- 7. Create auto-start on boot --
 Write-Host "[7/8] Setting up auto-start on boot..."

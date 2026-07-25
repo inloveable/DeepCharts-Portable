@@ -38,6 +38,26 @@ if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue |
 if (-not $python) { throw "Python not found. Set PYTHON_EXE or .python_path." }
 Write-Host "  Python: $python" -ForegroundColor Gray
 
+# ─── 0b. Install Python build dependencies ──────────────────────────────────────
+Write-Host "[0b/6] Installing Python build dependencies (pyinstaller, crypto, websockets, protobuf)..." -ForegroundColor White
+try {
+    & $python -m pip install pyinstaller cryptography websockets protobuf -q 2>&1 | Out-Null
+    Write-Host "  [+] Dependencies installed" -ForegroundColor Green
+} catch {
+    Write-Host "  [!] pip install warning: $_" -ForegroundColor Yellow
+    Write-Host "  Continuing anyway (may fail at PyInstaller step)" -ForegroundColor Yellow
+}
+
+# ─── 0c. Verify Inno Setup is available ─────────────────────────────────────────
+Write-Host "[0c/6] Checking Inno Setup..." -ForegroundColor White
+if (-not (Test-Path $iscc)) {
+    Write-Host "  [!] Inno Setup not found at: $iscc" -ForegroundColor Red
+    Write-Host "  Install Inno Setup 6.3+ from: https://jrsoftware.org/isdl.php" -ForegroundColor Red
+    Write-Host "  (Default install path is C:\Program Files (x86)\Inno Setup 6\)" -ForegroundColor Red
+    throw "Inno Setup 6 required"
+}
+Write-Host "  [+] ISCC.exe found" -ForegroundColor Green
+
 # ─── 1. Build Launcher (csc.exe) ────────────────────────────────────────────────
 Write-Host "[1/6] Building Deepchart.exe (csc)..." -ForegroundColor White
 $launcherSrc = Join-Path (Join-Path $RepoRoot "launcher") "Launcher.cs"
@@ -122,6 +142,7 @@ $pyArgs = @(
     "--hidden-import", "WebAPI",
     "--hidden-import", "google",
     "--collect-all", "google",
+    "--hidden-import", "websockets",
     "--collect-submodules", "WebAPI",
     "--collect-submodules", "common",
     "--distpath", $proxyDistDir,

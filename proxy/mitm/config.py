@@ -1,8 +1,28 @@
 import os
+import sys
+
+
+def _find_install_root():
+    """Auto-detect install root — works in dev repo, installed PyInstaller bundle, or standalone script."""
+    env_dir = os.environ.get("DEEPCHARTS_INSTALL_DIR")
+    if env_dir and os.path.isdir(os.path.join(env_dir, "app", "bridge")):
+        return env_dir
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    _meipass = getattr(sys, "_MEIPASS", None)
+    _candidates = []
+    if _meipass:
+        _candidates.append(os.path.dirname(os.path.dirname(_meipass)))
+    _candidates.append(os.path.dirname(os.path.dirname(_script_dir)))
+    for _c in _candidates:
+        if os.path.isdir(os.path.join(_c, "app", "bridge")):
+            return _c
+    return os.path.dirname(os.path.dirname(_script_dir))
+
+
+INSTALL_DIR = _find_install_root()
 
 # ─── Load .env file ────────────────────────────────────────────────────────────
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 
 dotenv_path = os.path.join(SCRIPT_DIR, ".env")
 if os.path.isfile(dotenv_path):
@@ -32,11 +52,11 @@ BRIDGE_FAST_SCAN_COUNT = int(os.environ.get("BRIDGE_FAST_SCAN_COUNT", "3"))
 BRIDGE_PROCESS_NAME = os.environ.get("BRIDGE_PROCESS_NAME", "VolumetricaBridge.exe")
 BRIDGE_EXE = os.environ.get(
     "BRIDGE_EXE",
-    os.path.join(REPO_ROOT, "app", "bridge", "VolumetricaBridge.exe"),
+    os.path.join(INSTALL_DIR, "app", "bridge", "VolumetricaBridge.exe"),
 )
 BRIDGE_DIR = os.environ.get(
     "BRIDGE_DIR",
-    os.path.join(REPO_ROOT, "app", "bridge"),
+    os.path.join(INSTALL_DIR, "app", "bridge"),
 )
 BRIDGE_PORT_FILE = os.environ.get(
     "BRIDGE_PORT_FILE",
@@ -61,11 +81,11 @@ IPC_MITM_READ_SIZE = int(os.environ.get("IPC_MITM_READ_SIZE", "65536"))
 
 DEEPCHART_EXE = os.environ.get(
     "DEEPCHART_EXE",
-    os.path.join(REPO_ROOT, "app", "Deepchart.exe"),
+    os.path.join(INSTALL_DIR, "app", "Deepchart.exe"),
 )
 DEEPCHART_DIR = os.environ.get(
     "DEEPCHART_DIR",
-    os.path.join(REPO_ROOT, "app"),
+    os.path.join(INSTALL_DIR, "app"),
 )
 
 BRIDGE_PROXY_PORT = int(os.environ.get("BRIDGE_PROXY_PORT", "443"))
@@ -88,7 +108,7 @@ _APP_DATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 _PROGRAM_DATA = os.environ.get("PROGRAMDATA", os.path.expanduser("~/ProgramData"))
 
 _CA_SEARCH = [
-    os.path.join(REPO_ROOT, "certs", "mitm_ca"),
+    os.path.join(INSTALL_DIR, "certs", "mitm_ca"),
     os.path.join(_PROGRAM_DATA, "DeepCharts", "certs", "mitm_ca"),
 ]
 CA_DIR = os.environ.get("CA_DIR", next((d for d in _CA_SEARCH if os.path.isdir(d)), _CA_SEARCH[0]))
@@ -99,7 +119,7 @@ KEY_ENV = os.environ.get("KEY", os.path.join(CA_DIR, "key.pem"))
 
 _LOG_SEARCH = [
     os.path.join(_LOCAL_APP_DATA, "DeepCharts", "logs"),
-    os.path.join(REPO_ROOT, "logs"),
+    os.path.join(INSTALL_DIR, "logs"),
 ]
 LOG_DIR = os.environ.get("LOG_DIR", next((d for d in _LOG_SEARCH if os.path.isdir(d)), _LOG_SEARCH[0]))
 

@@ -94,12 +94,7 @@ Log "CQG upstream IP: " & cqgIP
 WshEnv("CQG_UPSTREAM_IP") = cqgIP
 WshEnv("REAL_CQG_HOST") = cqgIP
 
-' ─── 3. Stop iphlpsvc (HTTP SSL) to free port 443 ─────────────────────────
-Log "Stopping iphlpsvc (HTTP SSL) to free port 443..."
-WshShell.Run "%COMSPEC% /C net stop iphlpsvc /y >nul 2>&1 & sc config iphlpsvc start=disabled >nul 2>&1", 0, True
-WScript.Sleep 1000
-
-' ─── 4. Start PowerShell launcher ─────────────────────────────────────────
+' ─── 3. Start PowerShell launcher ─────────────────────────────────────────
 Log "Starting DeepCharts..."
 ps1Path = strRepo & "\scripts\start-deepcharts.ps1"
 If Not Fso.FileExists(ps1Path) Then

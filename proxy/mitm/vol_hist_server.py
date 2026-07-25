@@ -5,7 +5,7 @@ Listens on port 12010 via WebSocket, intercepts Deepchart.exe's connection.
 Responds with {"IsComplete":true} as a valid compressed protobuf so Deepchart doesn't hang/time out.
 """
 # made by illnoobis
-import asyncio, logging, datetime, json, subprocess, zlib, os, random
+import asyncio, logging, datetime, json, zlib, os, random
 import websockets
 import config
 
@@ -140,12 +140,15 @@ def encode_varint(value):
     return bytes(res)
 
 
-def get_powershell_signature(key):
+def get_powershell_signature(key: str) -> str:
     """
-    Executes standard .NET Cryptography in PowerShell to encrypt "-" with the session key.
-    This exactly replicates the client's custom Rijndael-256 CBC decryption check.
+    Generate Rijndael-256 CBC signature via PowerShell.
+    Python's cryptography lib only supports AES-128 (not Rijndael-256 block size),
+    so we call .NET directly via PowerShell.  The result is cached per session key.
     """
-    ps_script = f"""
+    import subprocess, time
+
+    ps_script = f"""\
 $plainBytes = [System.Text.Encoding]::UTF8.GetBytes('-')
 $salt = New-Object Byte[] 32
 $iv = New-Object Byte[] 32
@@ -167,11 +170,7 @@ $cs = [System.Security.Cryptography.CryptoStream]::new($ms, $encryptor, [System.
 $cs.Write($plainBytes, 0, $plainBytes.Length)
 $cs.FlushFinalBlock()
 $encryptedBytes = $ms.ToArray()
-$cs.Dispose()
-$ms.Dispose()
-$rijndael.Dispose()
-$pbkdf2.Dispose()
-$rng.Dispose()
+$cs.Dispose(); $ms.Dispose(); $rijndael.Dispose(); $pbkdf2.Dispose(); $rng.Dispose()
 $result = New-Object Byte[] (32 + 32 + $encryptedBytes.Length)
 [System.Buffer]::BlockCopy($salt, 0, $result, 0, 32)
 [System.Buffer]::BlockCopy($iv, 0, $result, 32, 32)
@@ -180,12 +179,26 @@ $result = New-Object Byte[] (32 + 32 + $encryptedBytes.Length)
 """
     try:
         log.info(f"  [SIGN] Invoking PowerShell to encrypt '-' with session key...")
-        res = subprocess.run(["powershell", "-Command", ps_script], capture_output=True, text=True, check=True)
+        t0 = time.time()
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True, text=True, timeout=30,
+        )
+        elapsed = time.time() - t0
+        if res.returncode != 0:
+            log.error(f"  [SIGN] PowerShell failed (exit={res.returncode}): {res.stderr[:200]}")
+            return ""
         sig = res.stdout.strip()
-        log.info(f"  [SIGN] Signature generated: {sig[:32]}...")
+        if not sig:
+            log.error(f"  [SIGN] PowerShell returned empty output")
+            return ""
+        log.info(f"  [SIGN] Signature generated ({len(sig)} chars) in {elapsed:.1f}s")
         return sig
+    except subprocess.TimeoutExpired:
+        log.error("  [SIGN] PowerShell timed out after 30s")
+        return ""
     except Exception as e:
-        log.error(f"  [SIGN] Failed to generate PowerShell signature: {e}")
+        log.error(f"  [SIGN] Failed to generate signature: {e}")
         return ""
 
 

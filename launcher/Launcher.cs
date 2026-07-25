@@ -302,7 +302,7 @@ class MainForm : Form
     void DeployUserData()
     {
         string markerFile = Path.Combine(DataDir, ".userdata_deployed");
-        if (File.Exists(markerFile)) return; // Already deployed
+        if (File.Exists(markerFile)) return;
 
         string srcUserData = Path.Combine(BaseDir, "userdata");
         string dstUserData = Path.Combine(DataDir);
@@ -318,7 +318,6 @@ class MainForm : Form
             Log("[USERDATA] Deploying templates and settings to " + dstUserData);
             int copied = 0;
 
-            // Copy all directories and files
             foreach (string dirPath in Directory.GetDirectories(srcUserData, "*", SearchOption.AllDirectories))
             {
                 string relPath = dirPath.Substring(srcUserData.Length + 1);
@@ -332,11 +331,29 @@ class MainForm : Form
                 string dstFile = Path.Combine(dstUserData, relPath);
                 string dstDir = Path.GetDirectoryName(dstFile);
                 Directory.CreateDirectory(dstDir);
+
                 File.Copy(filePath, dstFile, true);
                 copied++;
+
+                // Sanitize hardcoded user paths in config XMLs (e.g. <DBFolder>C:\Users\OldUser\...)
+                if (relPath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    string content = File.ReadAllText(dstFile);
+                    if (content.IndexOf("C:\\Users\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        string sanitized = System.Text.RegularExpressions.Regex.Replace(
+                            content,
+                            @"C:\\Users\\[^\\]+",
+                            DataDir);
+                        if (sanitized != content)
+                        {
+                            File.WriteAllText(dstFile, sanitized);
+                            Log("[USERDATA] Sanitized hardcoded user paths in " + relPath);
+                        }
+                    }
+                }
             }
 
-            // Create marker file
             File.WriteAllText(markerFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             Log("[USERDATA] Deployed " + copied + " files");
         }
@@ -462,6 +479,7 @@ class MainForm : Form
 
     void SetEnv()
     {
+        Environment.SetEnvironmentVariable("DEEPCHARTS_INSTALL_DIR", BaseDir, EnvironmentVariableTarget.Process);
         if (!string.IsNullOrEmpty(SavedUser))
         {
             Environment.SetEnvironmentVariable("CQG_USERNAME", SavedUser, EnvironmentVariableTarget.Process);
