@@ -20,7 +20,18 @@ $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $payloadDir = Join-Path $scriptRoot "payload"
 $issFile = Join-Path $scriptRoot "DeepCharts.iss"
 $outputDir = Join-Path (Split-Path -Parent $scriptRoot) "output"
-$iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+$iscc = $null
+$isccCandidates = @(
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe",
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+)
+foreach ($candidate in $isccCandidates) {
+    if (Test-Path $candidate) { $iscc = $candidate; break }
+}
+if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
 
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  DeepCharts Portable Installer Build" -ForegroundColor Cyan
@@ -140,6 +151,7 @@ $pyArgs = @(
     "--paths", "$proxyMitmDir",
     "--paths", (Join-Path (Join-Path $RepoRoot "proxy") "cqg"),
     "--hidden-import", "WebAPI",
+    "--hidden-import", "queue",
     "--hidden-import", "google",
     "--collect-all", "google",
     "--hidden-import", "websockets",

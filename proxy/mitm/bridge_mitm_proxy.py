@@ -642,6 +642,8 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False, last_msg_t
                 if opcode == 2:
                     if not _logon_captured[0] and is_historical is False:
                         _try_capture_logon_result(payload)
+                    else:
+                        log.debug(f"  [S->C] Binary frame ({len(payload)} bytes) forwarded")
                     # Log contract_id for market data (non-historical connections)
                     if not is_historical and PROTOBUF_AVAILABLE:
                         try:
@@ -663,10 +665,10 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False, last_msg_t
                                     try:
                                         cm = srr.contract_metadata
                                         log.info(f"  [S->C] SYMBOL_RESOLVED: contract_id={cm.contract_id} symbol='{cm.contract_symbol}' cqg='{cm.cqg_contract_symbol}' tick={cm.tick_size} tickval={cm.tick_value}")
-                                    except:
-                                        pass
-                        except Exception:
-                            pass  # Ignore parse errors, just forward
+                                    except Exception as _log_e:
+                                        log.warning(f"  [S->C] Failed to log symbol resolution: {_log_e}")
+                        except Exception as _log_e:
+                            log.warning(f"  [S->C] Failed to parse ServerMsg for logging: {_log_e}")
                     client_w.write(raw_frame)
                 else:
                     client_w.write(raw_frame)
@@ -686,11 +688,12 @@ def _try_capture_logon_result(payload: bytes):
         msg.ParseFromString(payload)
         if msg.HasField("logon_result"):
             r = msg.logon_result
+            log.info(f"  [LOGON] Result code={r.result_code} base_time='{r.base_time}'")
             if r.result_code == 0 and r.base_time:
                 _base_time_epoch_ms[0] = _parse_base_time(r.base_time)
                 log.info(f"  [TIMEBAR] Captured base_time epoch: {_base_time_epoch_ms[0]}")
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning(f"  [LOGON] Failed to parse first server msg: {e}")
     finally:
         _logon_captured[0] = True
 
