@@ -42,4 +42,23 @@ git clone <repo>
 - Optionally set up GitHub Releases for pre-built installer distribution
 
 ### Repo
-https://github.com/sires11017/DeepCharts-Portable (commit `1ad00ce` on `master`)
+https://github.com/sires11017/DeepCharts-Portable (commit `26a7725` on `master`)
+
+## Verification Checklist (for new PC)
+Run through this checklist step by step to confirm a clean build and install:
+
+1. **Prerequisites check**: Python 3.11+, Inno Setup 6.3+, .NET Framework 4.8
+2. **Build**: `.\build.ps1` must exit 0 with no errors. Produces `output\DeepCharts-Setup-X.exe` (~37 MB)
+3. **Install**: Run installer as admin. It modifies hosts file, adds Defender exclusions, installs CA cert
+4. **Launch**: Run `Deepchart.exe` from `C:\Program Files\DeepCharts\`
+5. **Verify services** (check Task Manager or logs):
+   - `DeepChartsHistServer.exe` running → port 12010 listening
+   - `DeepChartsProxy.exe` running → port 443 listening
+   - `VolumetricaBridge.exe` running (or BridgeWrapper)
+   - `Deepchart.Core.exe` running → window visible
+6. **Verify logs**: Check `%LOCALAPPDATA%\DeepCharts\logs\` for any errors
+7. **Verify certs**: Check `C:\ProgramData\DeepCharts\certs\mitm_ca\` has `ca.pem`, `ca.key`, `cert.pem`, `key.pem`
+8. **Verify hosts**: `C:\Windows\System32\drivers\etc\hosts` has entries for demoapi.cqg.com, api.cqg.com → 127.0.0.1
+9. **Verify ports**: `netstat -ano | findstr ":443 "` shows LISTENING, same for `:12010`
+
+If any step fails, check `installer/build.ps1`, `launcher/Launcher.cs`, `proxy/mitm/config.py`, or `proxy/mitm/bridge_mitm_proxy.py` depending on where the error occurs.
