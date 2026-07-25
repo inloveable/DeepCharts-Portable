@@ -1,156 +1,45 @@
-# DeepCharts Portable - Setup Guide for AI Assistants
+# DeepCharts Portable — Work Context
 
-## What This Is
+## Session Summary (2026-07-25)
 
-DeepCharts Portable is a self-contained trading environment with:
-- DeepCharts (charting app) + VolumetricaBridge (CQG connector)
-- MITM proxy that intercepts Bridge↔CQG WebSocket traffic
-- Mock historical data server
-- One-click launcher (no console windows)
+Completed a full fresh-PC compatibility audit. All self-configuring paths verified. Two bugs fixed during this session:
 
-## Fresh PC Setup (One Command)
+### Critical Fixes Applied
+1. **build.ps1: removed `ca.key` from Exclude list** (line 189) — Previously excluded `ca.key` from the installer payload, but `ensure_ca()` requires it. Without it, `ca.pem` gets regenerated on first run, invalidating the CA cert installed to Windows Trust Store → **TLS errors on every HTTPS request**. Fixed.
 
-Run PowerShell as Administrator:
+2. **build.ps1: removed `*.xml` from robocopy exclusion** (line 171) — `/XF *.xml` was too broad, excluded `app/Default/SymbolDatabaseList.xml` (21.8MB symbol DB) and `app/Default/ExchangeList.xml` from the installer. Fresh installs would have an empty market watch.
 
-```powershell
-cd "$env:USERPROFILE\Documents"
-git clone https://github.com/sires11017/DeepCharts-Portable.git DeepCharts
-cd DeepCharts
-.\scripts\install.ps1
+### Previously Fixed
+- Runtime EXEs (`Deepchart.Core.exe`, `BridgeWrapper.exe`, `VolumetricaBridge.exe`) now tracked in git instead of gitignored
+- Pre-built installer (`DeepCharts-Setup-*.exe`) now gitignored — build artifact
+- `config.py` auto-detects install root via `DEEPCHARTS_INSTALL_DIR` env var → `_MEIPASS` → file path
+- Launcher sets `DEEPCHARTS_INSTALL_DIR` env var before spawning proxy children
+- `DeployUserData()` sanitizes hardcoded user paths in XML configs
+- `build.ps1`: auto-installs pip deps, verifies Inno Setup exists, adds `--hidden-import websockets`
+- `launch.vbs`: removed `net stop iphlpsvc` (broke WSL2/WinRM)
+- `install.ps1`: removed duplicate userdata copy (handled by launcher)
+- `vol_hist_server.py`: improved PowerShell crypto call with 30s timeout
+
+### How It Works
+- User runs `Deepchart.exe` (C# launcher at install root)
+- `SetEnv()` sets `DEEPCHARTS_INSTALL_DIR` to launcher directory
+- Launcher spawns PyInstaller bundles: `proxy/DeepChartsHistServer/DeepChartsHistServer.exe` → `proxy/DeepChartsProxy/DeepChartsProxy.exe`
+- `config.py` reads env var → resolves correct install root
+- Certificates self-generate on first run (`ensure_ca()`)
+- Userdata auto-deploys from `{app}\userdata` to `%LOCALAPPDATA%\DeepCharts` with path sanitization
+
+### Build Workflow
+```
+git clone <repo>
+.\build.ps1                  # produces output\DeepCharts-Setup-X.exe
+# or for dev:
+.\scripts\install.ps1        # direct setup
+.\scripts\start-deepcharts.ps1  # run from repo
 ```
 
-That's it. The installer handles everything:
-- Auto-installs Git and Python 3 if missing
-- Generates TLS certificates
-- Configures hosts file for CQG interception
-- Installs Python dependencies
-- Compiles launcher from C# source
-- Generates mscorlib.XmlSerializers.dll stub
-- Creates desktop shortcut and auto-start on boot
+### Pending
+- User to test on a fresh PC: clone → build → install → verify all services start and data flows
+- Optionally set up GitHub Releases for pre-built installer distribution
 
-## Launching
-
-### One-Click VBS Launcher (Recommended)
-Right-click `launch.vbs` at repo root → **Run as administrator**. This:
-1. Kills old processes (Python, BridgeWrapper, etc.)
-2. Stops `iphlpsvc` (HTTP SSL) to free port 443
-3. Resolves upstream CQG IP via Google DNS (8.8.8.8) **before** hosts redirect blocks local resolution
-4. Sets `CQG_UPSTREAM_IP` env var so the proxy uses the real IP, not 127.0.0.1
-5. Calls `scripts\start-deepcharts.ps1` to start proxies, bridge, and chart
-
-### Alternative: Deepchart.exe
-After install, double-click `Deepchart.exe` at the repo root.
-
-**IMPORTANT**: Always launch via `launch.vbs` or `Deepchart.exe`, NOT `app\Deepchart.Core.exe`. The launcher starts the proxy, bridge, and wrapper. Running Core directly causes "system file not specific" error.
-
-## Architecture
-
-```
-Deepchart.exe (launcher)
-    ├── bridge_mitm_proxy.py (port 443) ← intercepts Bridge↔CQG
-    ├── vol_hist_server.py (port 12010) ← mock historical data
-    ├── VolumetricaBridge.exe (ports 10050, 1100-1103)
-    ├── BridgeWrapper.exe ← monitors for error dialogs
-    └── Deepchart.Core.exe ← the charting app
-```
-
-## Key Config Files
-
-### app/bridge/VolumetricaBridge.exe.config
-Must have these settings inside `<runtime>`:
-```xml
-<runtime>
-    <legacyUnhandledExceptionPolicy enabled="1"/>
-    <bypassTrustedAppStrongNames enabled="true"/>
-    <generatePublisherEvidence enabled="false"/>
-    <assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">
-        <dependentAssembly>
-            <assemblyIdentity name="System.Runtime.CompilerServices.Unsafe" publicKeyToken="b03f5f7f11d50a3a" culture="neutral" />
-            <bindingRedirect oldVersion="0.0.0.0-6.0.0.0" newVersion="6.0.0.0" />
-        </dependentAssembly>
-        <dependentAssembly>
-            <assemblyIdentity name="mscorlib.XmlSerializers" publicKeyToken="b77a5c561934e089" culture="neutral" />
-            <bindingRedirect oldVersion="0.0.0.0-4.0.0.0" newVersion="4.0.0.0" />
-        </dependentAssembly>
-    </assemblyBinding>
-    <xmlSerializerUseReflection enabled="true"/>
-</runtime>
-```
-
-### app/Deepchart.Core.exe.config
-Must have inside `<runtime>`:
-```xml
-<runtime>
-    <legacyUnhandledExceptionPolicy enabled="1"/>
-    <bypassTrustedAppStrongNames enabled="true"/>
-    <generatePublisherEvidence enabled="false"/>
-    ...
-</runtime>
-```
-
-### app/bridge/mscorlib.XmlSerializers.dll
-This is a stub DLL (1536 bytes) generated from `scripts/serializer.il` via ilasm. The bridge needs this file to exist on disk - it catches the manifest mismatch error but proceeds with xmlSerializerUseReflection. Without this file, the bridge fails to initialize IPC ports.
-
-Generate it:
-```powershell
-ilasm /dll /output:app\bridge\mscorlib.XmlSerializers.dll scripts\serializer.il
-copy app\bridge\mscorlib.XmlSerializers.dll app\mscorlib.XmlSerializers.dll
-```
-
-## Common Issues and Fixes
-
-### "System file is not specific" error
-**Cause**: Running Deepchart.Core.exe directly without the launcher.
-**Fix**: Always launch via `Deepchart.exe` at repo root.
-
-### Bridge not listening on ports 1100-1103
-**Cause**: mscorlib.XmlSerializers.dll missing or xmlSerializerUseReflection not configured.
-**Fix**: Ensure stub DLL exists at `app\bridge\mscorlib.XmlSerializers.dll` and bridge config has `<xmlSerializerUseReflection enabled="true"/>` inside `<runtime>`.
-
-### Port 443 permission denied
-**Fix**: Run as Administrator. The VBS launcher stops `iphlpsvc` (HTTP SSL) which often binds to 443.
-
-### Port 443 in use by another process (not iphlpsvc)
-**Fix**: `netstat -ano | findstr :443` to find the PID, then `taskkill /PID <PID> /F` or restart Windows.
-
-### 5-minute chart shows no data / TimeBar request rejected
-The proxy intercepts TimeBar requests and replaces corrupt Unix timestamps (>2B) with current time. If you see "Requested data is outside the allowed range" (status 105), the TimeBar fix should prevent this. Check `logs/bridge_mitm_*.log` for `[TIMEBAR]` entries.
-
-### "Requested symbol was not found"
-The bridge handles symbol resolution. CQG may reject invalid symbol formats. Default subscription is disabled; let the Deepchart UI manage symbols.
-
-### Python not found
-**Fix**: Reinstall Python with "Add to PATH" checked, or run `install.ps1` again.
-
-### No data after connecting in Deepchart
-**Fix**: Run `.\scripts\toggle-hosts.ps1` as Admin to add CQG hosts entries.
-
-## Environment Variables (set by launch.vbs)
-- `CQG_UPSTREAM_IP` - resolved real CQG IP (bypasses hosts redirect)
-- `REAL_CQG_HOST` - same as above, for bridge_mitm_proxy.py
-- `BRIDGE_PROXY_PORT` - proxy listen port (default 443)
-- `SNI_HOST` - TLS SNI hostname (default demoapi.cqg.com)
-- `PYTHON_EXE` - Python executable path from `.python_path`
-
-## Log Files
-- `logs/bridge_mitm_*.log` - proxy log (logon patches, TimeBar fixes, errors)
-- `logs/vol_hist_*.log` - historical mock server log
-
-## Files That Must NOT Be Deleted
-
-- `scripts/serializer.il` - needed to generate XmlSerializers stub
-- `app/bridge/mscorlib.XmlSerializers.dll` - stub DLL for bridge initialization
-- `app/mscorlib.XmlSerializers.dll` - same stub for Core
-- `certs/mitm_ca/ca.pem` and `ca.key` - TLS certificates
-- `app/Deepchart.Core.exe.config` - Core runtime config
-- `app/bridge/VolumetricaBridge.exe.config` - Bridge runtime config
-
-## Testing on Fresh PC
-
-1. Clone repo
-2. Run `.\scripts\install.ps1` as Admin
-3. Double-click `Deepchart.exe`
-4. Verify: Bridge listens on ports 10050, 1100-1103
-5. Verify: Core connects to bridge (4 IPC connections)
-6. Verify: Proxy connects to CQG (LOGIN_SUCCESS in logs)
-7. Verify: Charts show data (F.US.ENQU26)
+### Repo
+https://github.com/sires11017/DeepCharts-Portable (commit `1ad00ce` on `master`)

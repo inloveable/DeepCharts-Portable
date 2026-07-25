@@ -168,7 +168,7 @@ Write-Host "  [+] Proxy bundles staged ($proxySize MB)" -ForegroundColor Green
 Write-Host "[3/6] Staging payload files..." -ForegroundColor White
 $appSrc = Join-Path $RepoRoot "app"
 $appDst = Join-Path $payloadDir "app"
-robocopy $appSrc $appDst /E /XF *.pdb *.xml *.config.backup /NFL /NDL /NJH /NJS /NC /NS /NP 2>$null
+robocopy $appSrc $appDst /E /XF *.pdb *.config.backup /NFL /NDL /NJH /NJS /NC /NS /NP 2>$null
 
 # Ensure bridge config has xmlSerializerUseReflection
 $bridgeCfg = Join-Path $appDst "bridge\VolumetricaBridge.exe.config"
@@ -185,7 +185,7 @@ $certsSrc = Join-Path $RepoRoot "certs\mitm_ca"
 $certsDst = Join-Path $payloadDir "certs\mitm_ca"
 New-Item -ItemType Directory -Path $certsDst -Force | Out-Null
 if (Test-Path $certsSrc) {
-    Copy-Item (Join-Path $certsSrc "*") $certsDst -Force -Exclude @("cert.pem", "key.pem", "ca.key")
+    Copy-Item (Join-Path $certsSrc "*") $certsDst -Force -Exclude @("cert.pem", "key.pem")
 }
 
 $userdataSrc = Join-Path $RepoRoot "userdata"
