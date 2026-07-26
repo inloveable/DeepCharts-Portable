@@ -341,10 +341,11 @@ class MainForm : Form
                     string content = File.ReadAllText(dstFile);
                     if (content.IndexOf("C:\\Users\\", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
+                        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                         string sanitized = System.Text.RegularExpressions.Regex.Replace(
                             content,
                             @"C:\\Users\\[^\\]+",
-                            DataDir);
+                            userProfile);
                         if (sanitized != content)
                         {
                             File.WriteAllText(dstFile, sanitized);

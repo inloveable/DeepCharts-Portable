@@ -78,31 +78,29 @@ def generate_mock_time_bars(contract_id: int, count: int = 100):
 
 
 def build_time_bar_report(request_id: int, contract_id: int, bars: list, is_complete: bool = True):
-    """Build a TimeBarReport protobuf response."""
-    # TimeBarReport fields:
-    # 1: request_id (varint)
-    # 2: status_code (varint) 
-    # 3: is_report_complete (bool)
-    # 4: reached_start_of_data (bool)
-    # 5: text_message (string)
-    # 6: time_bars (repeated TimeBar)
-    # 7: contract_id (varint)
+    """Build a TimeBarReport protobuf response.
+    Actual TimeBarReport fields:
+      1: request_id (uint32)
+      2: status_code (uint32)
+      3: time_bars (repeated TimeBar)
+      4: up_to_utc_time (int64)
+      5: is_report_complete (bool)
+      6: text_message (string)
+      9: reached_start_of_data (bool)
+    """
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     
-    status_code = 0  # Success
-    
-    # Build time_bars repeated field
     bars_data = b''
     for bar in bars:
-        bars_data += encode_varint(50) + encode_varint(len(bar)) + bar  # field 6: time_bars (repeated)
+        bars_data += encode_varint(26) + encode_varint(len(bar)) + bar  # field 3: time_bars (repeated, wire 2)
     
     report = (
-        encode_varint(8) + encode_varint(request_id) +          # field 1: request_id
-        encode_varint(16) + encode_varint(status_code) +        # field 2: status_code
-        encode_varint(24) + (b'\x01' if is_complete else b'\x00') +  # field 3: is_report_complete
-        encode_varint(32) + b'\x01' +                            # field 4: reached_start_of_data = true
-        encode_varint(40) + encode_varint(0) + b'OK' +          # field 5: text_message (empty/OK)
-        bars_data +                                              # field 6: time_bars (repeated)
-        encode_varint(56) + encode_varint(contract_id)          # field 7: contract_id
+        encode_varint(8) + encode_varint(request_id) +           # field 1: request_id
+        encode_varint(16) + encode_varint(0) +                   # field 2: status_code = Success
+        bars_data +                                              # field 3: time_bars (repeated)
+        encode_varint(32) + encode_varint(now_ms) +              # field 4: up_to_utc_time
+        encode_varint(40) + (b'\x01' if is_complete else b'\x00') +  # field 5: is_report_complete
+        encode_varint(72) + b'\x01'                              # field 9: reached_start_of_data = true
     )
     
     return report

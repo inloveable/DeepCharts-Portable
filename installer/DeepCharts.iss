@@ -88,6 +88,7 @@ var
 procedure ModifyHostsFile(Add: Boolean); forward;
 procedure AddDefenderExclusions(Add: Boolean); forward;
 procedure InstallCACert(Install: Boolean); forward;
+procedure AddFirewallRules(Add: Boolean); forward;
 
 procedure InitializeWizard();
 begin
@@ -131,6 +132,7 @@ begin
   if CurPageID = wpReady then begin
     ModifyHostsFile(True);
     AddDefenderExclusions(True);
+    AddFirewallRules(True);
     InstallCACert(True);
   end;
 end;
@@ -190,11 +192,26 @@ begin
   end;
 end;
 
+procedure AddFirewallRules(Add: Boolean);
+var
+  Cmd: String;
+  ResCode: Integer;
+begin
+  if Add then begin
+    Cmd := 'netsh advfirewall firewall add rule name="DeepCharts Proxy" dir=in action=allow protocol=TCP localport=443,12010';
+    Exec('cmd.exe', '/c ' + Cmd, '', SW_HIDE, ewWaitUntilTerminated, ResCode);
+  end else begin
+    Cmd := 'netsh advfirewall firewall delete rule name="DeepCharts Proxy"';
+    Exec('cmd.exe', '/c ' + Cmd, '', SW_HIDE, ewWaitUntilTerminated, ResCode);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then begin
     ModifyHostsFile(False);
     AddDefenderExclusions(False);
+    AddFirewallRules(False);
     InstallCACert(False);
   end;
 end;

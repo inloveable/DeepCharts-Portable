@@ -469,17 +469,28 @@ def build_bar_response(payload: bytes, mask_key: bytes, fin: int, opcode: int) -
     import random
     for req in msg.time_bar_requests:
         contract_id = req.time_bar_parameters.contract_id if req.HasField("time_bar_parameters") else 1
+        # Use request time range and bar interval if available
+        if req.HasField("time_bar_parameters"):
+            p = req.time_bar_parameters
+            from_ms = p.from_utc_time if p.from_utc_time > 0 else (now_ms - 100 * 60000)
+            to_ms = p.to_utc_time if p.to_utc_time > 0 and p.to_utc_time < now_ms * 2 else now_ms
+            interval_ms = max(p.unit_number, 1) * 60000
+        else:
+            from_ms = now_ms - 100 * 60000
+            to_ms = now_ms
+            interval_ms = 60000
+        total_range = to_ms - from_ms
+        bar_count = max(1, min(int(total_range / interval_ms), 500))
         tbr = sm.time_bar_reports.add()
         tbr.request_id = req.request_id
         tbr.status_code = 0
         tbr.is_report_complete = True
         tbr.reached_start_of_data = True
-        tbr.up_to_utc_time = now_ms
+        tbr.up_to_utc_time = to_ms
         base_price = 21000 if contract_id == 1 else (4500 if contract_id == 2 else 10000)
-        base_time = now_ms - 100 * 60000
-        for i in range(100):
+        for i in range(bar_count):
             bar = tbr.time_bars.add()
-            bar.bar_utc_time = base_time + i * 60000
+            bar.bar_utc_time = from_ms + i * interval_ms
             o = base_price + random.randint(-50, 50)
             c = o + random.randint(-20, 20)
             bar.scaled_open_price = o * 100
@@ -488,7 +499,7 @@ def build_bar_response(payload: bytes, mask_key: bytes, fin: int, opcode: int) -
             bar.scaled_close_price = c * 100
             bar.scaled_volume = random.randint(100, 10000)
             base_price = c
-        log.info(f"  [MOCK] TIME_BAR_REPORT: request_id={req.request_id} contract_id={contract_id} bars=100")
+        log.info(f"  [MOCK] TIME_BAR_REPORT: request_id={req.request_id} contract_id={contract_id} bars={bar_count} interval={interval_ms}ms")
     for req in msg.time_and_sales_requests:
         tsr = sm.time_and_sales_reports.add()
         tsr.request_id = req.request_id

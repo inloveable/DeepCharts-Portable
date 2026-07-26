@@ -2,7 +2,7 @@
 
 ## Sessions
 
-### Session 2026-07-26: Fix 4 — Historical routing bug + build imports
+### Session 2026-07-26: Fix 4 — Historical routing bug + build imports + 5 more fixes
 
 **Root cause of "still not working": `is_historical_route()` in bridge_mitm_proxy.py**
 The function checked `if path == "/": return True`. Every CQG WebSocket upgrade from the Bridge uses path `/`, so **all connections were routed to the mock hist server (port 12010) instead of the real CQG server** (`208.48.16.22:443`). The logon, market data subscriptions, and bar requests never reached CQG.
@@ -13,6 +13,14 @@ The function checked `if path == "/": return True`. Every CQG WebSocket upgrade 
 1. **Forwarding logic** (`bridge_mitm_proxy.py:554-562`): Mock bar response is sent to client, but the original frame is ALSO forwarded to CQG. Previously, if the Bridge bundled market data subscriptions in the same frame as bar requests, the subscriptions were silently dropped — charts got candles but never live price updates.
 
 2. **build.ps1**: Added `--hidden-import google.protobuf` to both proxy and hist server builds. Also needed by the pyinstaller bundle at runtime.
+
+3. **DB path sanitization** (`Launcher.cs:344-347`): The regex `C:\\Users\\[^\\]+` was replacing the matched path with `DataDir` (`%LOCALAPPDATA%\DeepCharts`) instead of the new user's profile folder. For `C:\Users\OldUser\AppData\Local\Deepchart\Database`, it produced `%LOCALAPPDATA%\DeepCharts\AppData\Local\Deepchart\Database` — a wrong double-nested path. Changed to use `Environment.SpecialFolder.UserProfile`.
+
+4. **Mock data interval matching** (`build_bar_response`): Previously generated 100 one-minute bars regardless of the request parameters. Now reads `unit_number` and `from/to_utc_time` from the actual TimeBarRequest to produce bars at the correct interval and count (max 500).
+
+5. **`build_time_bar_report` protobuf field numbers** (`vol_hist_server.py:80-108`): The hand-rolled protobuf wire format had completely wrong field numbers for `TimeBarReport`. It assigned `is_report_complete` to field 3 (actual = `time_bars`), `reached_start_of_data` to field 4 (actual = `up_to_utc_time`), `time_bars` to field 6 (actual = `text_message`), etc. The Core would reject or misinterpret every historical volumetric response. Fixed to match the actual `TimeBarReport` definition.
+
+6. **Firewall rule** (`DeepCharts.iss`): Added `netsh advfirewall` rule to open ports 443 and 12010 during install, removed on uninstall. Prevents silent failure when Windows Defender Firewall blocks the proxy.
 
 ### Session 2026-07-25: Fix 3 — Mock bar data + full compatibility audit
 
