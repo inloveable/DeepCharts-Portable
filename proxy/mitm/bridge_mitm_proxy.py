@@ -19,33 +19,13 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import config
 
 # ─── Configuration ─────────────────────────────────────────────────────────────
-# Auto-resolve upstream CQG IP. Handles all launch paths (VBS, PS1, Deepchart.exe).
-import socket as _rs, subprocess as _sp
+# Upstream CQG IP resolution moved to async create_server() to avoid blocking
+# the event loop at import time. If set via env var (launch.vbs), use it directly.
 _CQG_UPSTREAM_IP = (os.environ.get("CQG_UPSTREAM_IP") or
     os.environ.get("REAL_CQG_HOST") or "")
-if not _CQG_UPSTREAM_IP:
-    try:
-        _resolved = _rs.getaddrinfo(config.SNI_HOST, config.REAL_CQG_PORT, _rs.AF_INET)[0][4][0]
-        if _resolved != "127.0.0.1":
-            _CQG_UPSTREAM_IP = _resolved
-    except Exception:
-        pass
-if not _CQG_UPSTREAM_IP or _CQG_UPSTREAM_IP == "127.0.0.1":
-    try:
-        _out = _sp.run(["nslookup", config.SNI_HOST, "8.8.8.8"], capture_output=True, text=True, timeout=5)
-        for _l in _out.stdout.splitlines():
-            _p = _l.strip()
-            if "Address:" in _p:
-                _ip = _p.split("Address:")[-1].strip()
-                if _ip.count(".") == 3 and all(c.isdigit() for c in _ip.replace(".","")):
-                    _CQG_UPSTREAM_IP = _ip; break
-    except Exception:
-        pass
-if not _CQG_UPSTREAM_IP or _CQG_UPSTREAM_IP == "127.0.0.1":
-    _CQG_UPSTREAM_IP = config.REAL_CQG_HOST
 
 PROXY_PORT          = int(os.environ.get("BRIDGE_PROXY_PORT", str(config.BRIDGE_PROXY_PORT)))
-REAL_CQG_HOST       = os.environ.get("CQG_UPSTREAM_IP", config.REAL_CQG_HOST)
+REAL_CQG_HOST       = _CQG_UPSTREAM_IP or config.REAL_CQG_HOST
 REAL_CQG_PORT       = int(os.environ.get("REAL_CQG_PORT", str(config.REAL_CQG_PORT)))
 SNI_HOST            = os.environ.get("SNI_HOST", config.SNI_HOST)
 
@@ -62,6 +42,54 @@ CERT     = config.CERT
 KEY      = config.KEY_ENV
 
 log = logging.getLogger("bridge-mitm")
+
+async def resolve_upstream_ip():
+    """Resolve the real CQG IP asynchronously, bypassing hosts file redirect.
+    
+    The hosts file redirects demoapi.cqg.com to 127.0.0.1, so normal resolution
+    returns 127.0.0.1. We query Google DNS (8.8.8.8) via async subprocess to
+    get the real IP. This runs during create_server(), not at import time.
+    """
+    global REAL_CQG_HOST
+    if _CQG_UPSTREAM_IP:
+        return  # already set by env var (launch.vbs path)
+    if REAL_CQG_HOST != config.REAL_CQG_HOST:
+        return  # already resolved by env var override
+    _dns_servers = ["8.8.8.8", "1.1.1.1"]
+    for _dns in _dns_servers:
+        _args = ["nslookup", config.SNI_HOST, _dns]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *_args,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=DNS_TIMEOUT)
+            except asyncio.TimeoutError:
+                proc.kill()
+                continue
+            _found_name = False
+            for _l in stdout.decode().splitlines():
+                _p = _l.strip()
+                if _p.startswith("Name:") and config.SNI_HOST in _p:
+                    _found_name = True
+                    continue
+                if _found_name and "Address:" in _p:
+                    _ip = _p.split("Address:")[-1].strip()
+                    if (_ip.count(".") == 3
+                        and all(c.isdigit() for c in _ip.replace(".", ""))
+                        and not _ip.startswith("127.")):
+                        REAL_CQG_HOST = _ip
+                        log.info(f"[DNS] Resolved {config.SNI_HOST} -> {_ip} via {_dns}")
+                        return
+        except Exception:
+            continue
+    log.warning("[DNS] All DNS servers failed, using default IP")
+
+# ─── Constants ────────────────────────────────────────────────────────────────
+DNS_TIMEOUT = 10
+READ_CHUNK_SIZE = 65536
+CQG_KEEPALIVE_INTERVAL = 25.0
+MAX_ELAPSED_MS = 30 * 86400000
 
 def cleanup_old_logs(log_dir: str, pattern: str, keep: int = 10):
     """Remove old log files, keeping only the most recent `keep` files."""
@@ -117,9 +145,9 @@ for _try_path in _try_search:
     if _try_path and _try_path not in sys.path:
         sys.path.insert(0, _try_path)
     try:
-        from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
+        from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg
         from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
-        from WebAPI.historical_2_pb2 import TimeBar, TimeBarReport, TimeBarRequest, TimeAndSalesReport, TimeAndSalesRequest
+        from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
         from WebAPI.market_data_2_pb2 import (
             MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
         )
@@ -142,9 +170,9 @@ if not PROTOBUF_AVAILABLE:
         if os.path.isdir(_path):
             sys.path.insert(0, os.path.abspath(_path))
             try:
-                from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg, InformationReport
+                from WebAPI.webapi_2_pb2 import ClientMsg, ServerMsg
                 from WebAPI.user_session_2_pb2 import LogonResult, Ping, Pong
-                from WebAPI.historical_2_pb2 import TimeBar, TimeBarReport, TimeBarRequest, TimeAndSalesReport, TimeAndSalesRequest
+                from WebAPI.historical_2_pb2 import TimeBarReport, TimeBarRequest
                 from WebAPI.market_data_2_pb2 import (
                     MarketDataSubscription, MarketDataSubscriptionStatus, RealTimeMarketData, Quote
                 )
@@ -361,7 +389,9 @@ def build_pong_response(payload: bytes, mask_key: bytes):
 
 
 LOGON_MIN_INTERVAL = 15
+LOGON_MAX_INTERVAL = 120
 _last_logon_time = [0.0]
+_logon_failures = [0]
 
 # ─── Base-time tracker (for TimeBar fix) ──────────────────────────────────────
 _base_time_epoch_ms = [0]
@@ -423,8 +453,9 @@ def patch_timebar_request(payload: bytes, mask_key: bytes, fin: int, opcode: int
             return None
         now_ms = int(time.time() * 1000)
         elapsed_ms = now_ms - _base_time_epoch_ms[0]
-        if elapsed_ms <= 0 or elapsed_ms > 30 * 86400000:
+        if elapsed_ms <= 0 or elapsed_ms > MAX_ELAPSED_MS:
             return None
+        MIN_RANGE_MS = 3600000  # 1 hour minimum range
         patched = False
         for req in msg.time_bar_requests:
             p = req.time_bar_parameters
@@ -436,8 +467,13 @@ def patch_timebar_request(payload: bytes, mask_key: bytes, fin: int, opcode: int
             if p.to_utc_time <= 0 or p.to_utc_time > elapsed_ms:
                 p.to_utc_time = elapsed_ms
                 patched = True
-            if p.to_utc_time <= p.from_utc_time and p.from_utc_time < elapsed_ms:
-                p.to_utc_time = elapsed_ms
+            # Ensure minimum range so we never send zero-width requests
+            if p.to_utc_time - p.from_utc_time < MIN_RANGE_MS:
+                p.to_utc_time = p.from_utc_time + MIN_RANGE_MS
+                if p.to_utc_time > elapsed_ms:
+                    # Shift window back if it would exceed elapsed
+                    p.from_utc_time = max(0, elapsed_ms - MIN_RANGE_MS)
+                    p.to_utc_time = p.from_utc_time + MIN_RANGE_MS
                 patched = True
             if patched:
                 log.info(f"  [TIMEBAR] FIXED request_id={req.request_id}: "
@@ -448,72 +484,6 @@ def patch_timebar_request(payload: bytes, mask_key: bytes, fin: int, opcode: int
     except Exception as e:
         log.error(f"  [TIMEBAR] Failed to patch: {e}")
     return None
-
-
-# ─── Mock bar data response (CQG demo doesn't serve historical bars) ────────────
-def build_bar_response(payload: bytes, mask_key: bytes, fin: int, opcode: int) -> bytes | None:
-    """If the client message contains time_bar_requests or time_and_sales_requests, build a ServerMsg with mock data and return the WebSocket frame."""
-    if not PROTOBUF_AVAILABLE:
-        return None
-    raw = bytearray(payload)
-    for i in range(len(raw)): raw[i] ^= mask_key[i % 4]
-    msg = ClientMsg()
-    try:
-        msg.ParseFromString(bytes(raw))
-    except Exception:
-        return None
-    if not msg.time_bar_requests and not msg.time_and_sales_requests:
-        return None
-    sm = ServerMsg()
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    import random
-    for req in msg.time_bar_requests:
-        contract_id = req.time_bar_parameters.contract_id if req.HasField("time_bar_parameters") else 1
-        # Use request time range and bar interval if available
-        if req.HasField("time_bar_parameters"):
-            p = req.time_bar_parameters
-            from_ms = p.from_utc_time if p.from_utc_time > 0 else (now_ms - 100 * 60000)
-            to_ms = p.to_utc_time if p.to_utc_time > 0 and p.to_utc_time < now_ms * 2 else now_ms
-            interval_ms = max(p.unit_number, 1) * 60000
-        else:
-            from_ms = now_ms - 100 * 60000
-            to_ms = now_ms
-            interval_ms = 60000
-        total_range = to_ms - from_ms
-        bar_count = max(1, min(int(total_range / interval_ms), 500))
-        tbr = sm.time_bar_reports.add()
-        tbr.request_id = req.request_id
-        tbr.status_code = 0
-        tbr.is_report_complete = True
-        tbr.reached_start_of_data = True
-        tbr.up_to_utc_time = to_ms
-        base_price = 21000 if contract_id == 1 else (4500 if contract_id == 2 else 10000)
-        for i in range(bar_count):
-            bar = tbr.time_bars.add()
-            bar.bar_utc_time = from_ms + i * interval_ms
-            o = base_price + random.randint(-50, 50)
-            c = o + random.randint(-20, 20)
-            bar.scaled_open_price = o * 100
-            bar.scaled_high_price = max(o, c) * 100 + random.randint(0, 1500)
-            bar.scaled_low_price  = min(o, c) * 100 - random.randint(0, 1500)
-            bar.scaled_close_price = c * 100
-            bar.scaled_volume = random.randint(100, 10000)
-            base_price = c
-        log.info(f"  [MOCK] TIME_BAR_REPORT: request_id={req.request_id} contract_id={contract_id} bars={bar_count} interval={interval_ms}ms")
-    for req in msg.time_and_sales_requests:
-        tsr = sm.time_and_sales_reports.add()
-        tsr.request_id = req.request_id
-        tsr.result_code = 0
-        tsr.is_report_complete = True
-        tsr.up_to_utc_time = now_ms
-        for i in range(50):
-            q = tsr.quotes.add()
-            q.type = 1
-            q.quote_utc_time = now_ms - (50 - i) * 1000
-            q.scaled_price = (4500 + random.randint(-30, 30)) * 100
-            q.scaled_volume = random.randint(1, 50)
-        log.info(f"  [MOCK] TIME_AND_SALES_REPORT: request_id={req.request_id} quotes=50")
-    return build_ws_frame(opcode, sm.SerializeToString(), fin=fin, mask=False)
 
 
 # ─── Client → CQG forwarder ────────────────────────────────────────────────────
@@ -534,7 +504,9 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                     await cqg_w.drain()
                     return
                 elif opcode == 9:
-                    log.debug("  [C->S] PING — responding locally with PONG")
+                    log.debug("  [C->S] PING — forwarding to CQG and responding locally with PONG")
+                    cqg_w.write(raw_frame)
+                    await cqg_w.drain()
                     pong_frame = build_ws_frame(10, payload, fin=1, mask=False)
                     client_w.write(pong_frame)
                     await client_w.drain()
@@ -554,21 +526,18 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                         if patched:
                             _now_lr = time.time()
                             elapsed = _now_lr - _last_logon_time[0]
+                            # Apply backoff multiplier based on recent failures
+                            backoff = 1 + _logon_failures[0]
+                            min_interval = min(LOGON_MIN_INTERVAL * backoff, LOGON_MAX_INTERVAL)
                             _last_logon_time[0] = _now_lr
-                            if elapsed < LOGON_MIN_INTERVAL:
-                                wait_sec = LOGON_MIN_INTERVAL - elapsed
-                                wait_sec = min(wait_sec, 30)
-                                log.info(f"  [RATE LIMIT] Waiting {wait_sec:.0f}s before forwarding logon (last was {elapsed:.0f}s ago)")
+                            if elapsed < min_interval:
+                                wait_sec = min(min_interval - elapsed, LOGON_MAX_INTERVAL)
+                                log.info(f"  [RATE LIMIT] Waiting {wait_sec:.0f}s before forwarding logon"
+                                         f" (elapsed={elapsed:.0f}s, failures={_logon_failures[0]})")
                                 await asyncio.sleep(wait_sec)
-                            log.info("  [RATE LIMIT] Forwarding logon to CQG now")
+                            log.info(f"  [RATE LIMIT] Forwarding logon to CQG now (failures={_logon_failures[0]})")
                             cqg_w.write(patched)
                         else:
-                            bar_response = build_bar_response(payload, mask_key, fin, opcode)
-                            if bar_response:
-                                client_w.write(bar_response)
-                                await client_w.drain()
-                            # Always forward to CQG too — client may bundle market data subscriptions
-                            # in the same frame as bar requests
                             tb_patched = patch_timebar_request(payload, mask_key, fin, opcode)
                             cqg_w.write(tb_patched if tb_patched else raw_frame)
                     else:
@@ -576,7 +545,7 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                 else:
                     cqg_w.write(raw_frame)
 
-            chunk = await client_r.read(65536)
+            chunk = await client_r.read(READ_CHUNK_SIZE)
             if not chunk:
                 log.info("  [C->S] Client closed connection.")
                 break
@@ -609,7 +578,7 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False, last_msg_t
     buf = FrameBuffer()
     try:
         while True:
-            chunk = await cqg_r.read(65536)
+            chunk = await cqg_r.read(READ_CHUNK_SIZE)
             if not chunk:
                 log.info("  [S->C] CQG server closed connection.")
                 break
@@ -654,33 +623,6 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False, last_msg_t
                 if opcode == 2:
                     if not _logon_captured[0] and is_historical is False:
                         _try_capture_logon_result(payload)
-                    else:
-                        log.debug(f"  [S->C] Binary frame ({len(payload)} bytes) forwarded")
-                    # Log contract_id for market data (non-historical connections)
-                    if not is_historical and PROTOBUF_AVAILABLE:
-                        try:
-                            msg = ServerMsg()
-                            msg.ParseFromString(payload)
-                            # Log market data subscription status
-                            for s in msg.market_data_subscription_statuses:
-                                log.info(f"  [S->C] MKT_DATA_STATUS: contract_id={s.contract_id} status={s.status_code} level={s.level} text='{s.text_message}'")
-                            # Log real-time market data
-                            for rtd in msg.real_time_market_data:
-                                log.debug(f"  [S->C] REAL_TIME_DATA: contract_id={rtd.contract_id} snapshot={rtd.is_snapshot} quotes={len(rtd.quotes)}")
-                            # Log TimeBar reports (historical bars)
-                            for tbr in msg.time_bar_reports:
-                                log.info(f"  [S->C] TIME_BAR_REPORT: request_id={tbr.request_id} status={tbr.status_code} bars={len(tbr.time_bars)} complete={tbr.is_report_complete} reached_start={tbr.reached_start_of_data}")
-                            # Log symbol resolution
-                            for ir in msg.information_reports:
-                                if ir.HasField("symbol_resolution_report"):
-                                    srr = ir.symbol_resolution_report
-                                    try:
-                                        cm = srr.contract_metadata
-                                        log.info(f"  [S->C] SYMBOL_RESOLVED: contract_id={cm.contract_id} symbol='{cm.contract_symbol}' cqg='{cm.cqg_contract_symbol}' tick={cm.tick_size} tickval={cm.tick_value}")
-                                    except Exception as _log_e:
-                                        log.warning(f"  [S->C] Failed to log symbol resolution: {_log_e}")
-                        except Exception as _log_e:
-                            log.warning(f"  [S->C] Failed to parse ServerMsg for logging: {_log_e}")
                     client_w.write(raw_frame)
                 else:
                     client_w.write(raw_frame)
@@ -692,7 +634,7 @@ async def forward_cqg_to_client(cqg_r, client_w, is_historical=False, last_msg_t
 
 
 def _try_capture_logon_result(payload: bytes):
-    """Parse only the first server message to extract base_time for TimeBar patching."""
+    """Capture base_time on successful logon; reset failure counter on success, increment on failure."""
     if _logon_captured[0] or not PROTOBUF_AVAILABLE:
         return
     try:
@@ -700,14 +642,18 @@ def _try_capture_logon_result(payload: bytes):
         msg.ParseFromString(payload)
         if msg.HasField("logon_result"):
             r = msg.logon_result
-            log.info(f"  [LOGON] Result code={r.result_code} base_time='{r.base_time}'")
-            if r.result_code == 0 and r.base_time:
-                _base_time_epoch_ms[0] = _parse_base_time(r.base_time)
-                log.info(f"  [TIMEBAR] Captured base_time epoch: {_base_time_epoch_ms[0]}")
-    except Exception as e:
-        log.warning(f"  [LOGON] Failed to parse first server msg: {e}")
-    finally:
-        _logon_captured[0] = True
+            if r.result_code == 0:
+                _logon_failures[0] = 0
+                if r.base_time:
+                    _base_time_epoch_ms[0] = _parse_base_time(r.base_time)
+                    log.info(f"  [TIMEBAR] Captured base_time epoch: {_base_time_epoch_ms[0]}")
+                    _logon_captured[0] = True
+            else:
+                _logon_failures[0] += 1
+                log.warning(f"  [LOGON] Failed result_code={r.result_code}"
+                            f" (failure #{_logon_failures[0]})")
+    except Exception:
+        pass
 
 
 # ─── Server PING watchdog ──────────────────────────────────────────────────────
@@ -732,10 +678,25 @@ async def server_ping_watchdog(client_w, last_msg_time, stop_event):
                 break
 
 
+async def cqg_keepalive_ping(cqg_w, stop_event):
+    """
+    Send periodic WebSocket PING frames to CQG every 25 seconds to prevent
+    the server from timing out the connection due to inactivity.
+    """
+    while not stop_event.is_set():
+        await asyncio.sleep(CQG_KEEPALIVE_INTERVAL)
+        try:
+            cqg_w.write(build_ws_frame(9, b"", fin=1, mask=True))
+            await cqg_w.drain()
+            log.debug("  [KEEPALIVE] Sent PING to CQG")
+        except Exception as e:
+            log.warning(f"  [KEEPALIVE] Failed to send PING to CQG: {e}")
+            break
+
+
 # ─── Connection handler ─────────────────────────────────────────────────────────
 def is_historical_route(sni, path):
-    """Determine if this connection should be routed to the local mock historical server.
-    Uses ONLY the SNI hostname — CQG WebSocket upgrades also use path '/'."""
+    """Determine if this connection should be routed to the local mock historical server."""
     if sni and ("historical" in sni or "deepcharts" in sni):
         return True
     return False
@@ -774,6 +735,60 @@ async def handle(client_r, client_w):
         if initial_buf:
             remaining = bytes(initial_buf)
 
+    # Non-TLS bridge connections with bare path "/" are secondary control-plane
+    # connections that VolumetricaBridge opens speculatively. We must accept them
+    # as dummy WebSocket connections to keep the bridge's internal state machine
+    # happy — rejecting them (400) causes the bridge to drop Core's data channels.
+    if not sni and path in ("/", ""):
+        log.info(f"[+] Accepting non-standard bridge connection (path='{path}') as dummy WebSocket")
+        try:
+            import hashlib, base64
+            ws_key = "dummy"
+            for hdr_line in handshake.decode(errors='replace').split("\r\n"):
+                if hdr_line.lower().startswith("sec-websocket-key:"):
+                    ws_key = hdr_line.split(":", 1)[1].strip()
+                    break
+            accept = base64.b64encode(hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            client_w.write(
+                f"HTTP/1.1 101 Switching Protocols\r\n"
+                f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+            )
+            await client_w.drain()
+            buf = FrameBuffer()
+            closed = False
+            while not closed:
+                chunk = await client_r.read(READ_CHUNK_SIZE)
+                if not chunk:
+                    break
+                buf.feed(chunk)
+                while True:
+                    frame = buf.extract_frame()
+                    if not frame:
+                        break
+                    opcode, masked, mask_key, payload, raw_frame, fin = frame
+                    if opcode == 8:
+                        log.debug(f"  [Dummy] CLOSE from bridge — closing")
+                        try:
+                            client_w.write(build_ws_frame(8, b"", fin=1, mask=False))
+                            await client_w.drain()
+                        except Exception:
+                            pass
+                        closed = True
+                        break
+                    elif opcode == 9:
+                        log.debug(f"  [Dummy] PONG for bridge PING")
+                        try:
+                            client_w.write(build_ws_frame(10, payload, fin=1, mask=False))
+                            await client_w.drain()
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        log.info(f"[-] Dummy connection closed {peer}")
+        client_w.close()
+        return
+
     is_historical = is_historical_route(sni, path)
 
     try:
@@ -804,12 +819,16 @@ async def handle(client_r, client_w):
 
     # Start watchdog if this is a CQG (non-historical) connection
     t3 = None
+    t4 = None
     if not is_historical:
         t3 = asyncio.create_task(server_ping_watchdog(client_w, last_server_msg_time, stop_event))
+        t4 = asyncio.create_task(cqg_keepalive_ping(cqg_w, stop_event))
 
     all_tasks = [t1, t2]
     if t3:
         all_tasks.append(t3)
+    if t4:
+        all_tasks.append(t4)
 
     done, pending = await asyncio.wait(all_tasks, return_when=asyncio.FIRST_COMPLETED)
     stop_event.set()
@@ -819,7 +838,7 @@ async def handle(client_r, client_w):
 
     for w in (client_w, cqg_w):
         try: w.close(); await w.wait_closed()
-        except: pass
+        except Exception: pass
 
     log.info(f"[-] Disconnected {peer}")
 
@@ -829,6 +848,7 @@ async def create_server():
     """Create and return the MITM proxy server. Does not start serving."""
     global client_ctx
     LOGFILE = setup_logging()
+    await resolve_upstream_ip()
     ensure_ca()
 
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

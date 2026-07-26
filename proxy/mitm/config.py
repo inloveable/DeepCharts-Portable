@@ -1,27 +1,18 @@
-import os
-import sys
+import os, sys
 
-
+# ─── Find install root ─────────────────────────────────────────────────────────
 def _find_install_root():
-    """Auto-detect install root — works in dev repo, installed PyInstaller bundle, or standalone script."""
-    env_dir = os.environ.get("DEEPCHARTS_INSTALL_DIR")
-    if env_dir and os.path.isdir(os.path.join(env_dir, "app", "bridge")):
-        return env_dir
-    _script_dir = os.path.dirname(os.path.abspath(__file__))
-    _meipass = getattr(sys, "_MEIPASS", None)
-    _candidates = []
-    if _meipass:
-        _candidates.append(os.path.dirname(os.path.dirname(_meipass)))
-    _candidates.append(os.path.dirname(os.path.dirname(_script_dir)))
-    for _c in _candidates:
-        if os.path.isdir(os.path.join(_c, "app", "bridge")):
-            return _c
-    return os.path.dirname(os.path.dirname(_script_dir))
+    env = os.environ.get("DEEPCHARTS_INSTALL_DIR")
+    if env and os.path.isdir(env):
+        return env
+    try:
+        if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+            return os.path.dirname(os.path.dirname(sys._MEIPASS))
+    except Exception:
+        pass
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-
-INSTALL_DIR = _find_install_root()
-
-# ─── Load .env file ────────────────────────────────────────────────────────────
+REPO_ROOT = _find_install_root()
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 dotenv_path = os.path.join(SCRIPT_DIR, ".env")
@@ -52,11 +43,11 @@ BRIDGE_FAST_SCAN_COUNT = int(os.environ.get("BRIDGE_FAST_SCAN_COUNT", "3"))
 BRIDGE_PROCESS_NAME = os.environ.get("BRIDGE_PROCESS_NAME", "VolumetricaBridge.exe")
 BRIDGE_EXE = os.environ.get(
     "BRIDGE_EXE",
-    os.path.join(INSTALL_DIR, "app", "bridge", "VolumetricaBridge.exe"),
+    os.path.join(REPO_ROOT, "app", "bridge", "VolumetricaBridge.exe"),
 )
 BRIDGE_DIR = os.environ.get(
     "BRIDGE_DIR",
-    os.path.join(INSTALL_DIR, "app", "bridge"),
+    os.path.join(REPO_ROOT, "app", "bridge"),
 )
 BRIDGE_PORT_FILE = os.environ.get(
     "BRIDGE_PORT_FILE",
@@ -81,11 +72,11 @@ IPC_MITM_READ_SIZE = int(os.environ.get("IPC_MITM_READ_SIZE", "65536"))
 
 DEEPCHART_EXE = os.environ.get(
     "DEEPCHART_EXE",
-    os.path.join(INSTALL_DIR, "app", "Deepchart.exe"),
+    os.path.join(REPO_ROOT, "app", "Deepchart.exe"),
 )
 DEEPCHART_DIR = os.environ.get(
     "DEEPCHART_DIR",
-    os.path.join(INSTALL_DIR, "app"),
+    os.path.join(REPO_ROOT, "app"),
 )
 
 BRIDGE_PROXY_PORT = int(os.environ.get("BRIDGE_PROXY_PORT", "443"))
@@ -99,7 +90,18 @@ TARGET_CLIENT_APP_ID = os.environ.get("TARGET_CLIENT_APP_ID", "AMPConnect")
 TARGET_CLIENT_VERSION = os.environ.get("TARGET_CLIENT_VERSION", "7.0.238")
 
 # CQG login credentials - the bridge uses demo18040 by default which may expire.
-# Set these env vars to use your own CQG demo/real account credentials.
+# CQG_CRED_FILE points to a launcher-written file with user-only permissions,
+# avoiding the use of process env vars (which are visible to all processes via WMI).
+_cqf = os.environ.get("CQG_CRED_FILE")
+if _cqf and os.path.isfile(_cqf):
+    try:
+        with open(_cqf) as _cf:
+            _cl = _cf.read().splitlines()
+            if len(_cl) >= 2:
+                os.environ["CQG_USERNAME"] = _cl[0]
+                os.environ["CQG_PASSWORD"] = _cl[1]
+    except Exception:
+        pass
 CQG_USERNAME = os.environ.get("CQG_USERNAME", "")
 CQG_PASSWORD = os.environ.get("CQG_PASSWORD", "")
 
@@ -108,7 +110,7 @@ _APP_DATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 _PROGRAM_DATA = os.environ.get("PROGRAMDATA", os.path.expanduser("~/ProgramData"))
 
 _CA_SEARCH = [
-    os.path.join(INSTALL_DIR, "certs", "mitm_ca"),
+    os.path.join(REPO_ROOT, "certs", "mitm_ca"),
     os.path.join(_PROGRAM_DATA, "DeepCharts", "certs", "mitm_ca"),
 ]
 CA_DIR = os.environ.get("CA_DIR", next((d for d in _CA_SEARCH if os.path.isdir(d)), _CA_SEARCH[0]))
@@ -119,7 +121,7 @@ KEY_ENV = os.environ.get("KEY", os.path.join(CA_DIR, "key.pem"))
 
 _LOG_SEARCH = [
     os.path.join(_LOCAL_APP_DATA, "DeepCharts", "logs"),
-    os.path.join(INSTALL_DIR, "logs"),
+    os.path.join(REPO_ROOT, "logs"),
 ]
 LOG_DIR = os.environ.get("LOG_DIR", next((d for d in _LOG_SEARCH if os.path.isdir(d)), _LOG_SEARCH[0]))
 

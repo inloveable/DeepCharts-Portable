@@ -72,8 +72,20 @@ End If
 ' ─── 1. Kill old processes ────────────────────────────────────────────────
 Log "Killing old processes..."
 On Error Resume Next
-strCmd = "%COMSPEC% /C taskkill /F /IM python.exe /T 2>nul & taskkill /F /IM pythonw.exe /T 2>nul & taskkill /F /IM BridgeWrapper.exe /T 2>nul & taskkill /F /IM VolumetricaBridge.exe /T 2>nul & taskkill /F /IM Deepchart.Core.exe /T 2>nul & taskkill /F /IM Deepchart.exe /T 2>nul"
+' Kill specific executables by image name (safe — unique to DeepCharts)
+strCmd = "%COMSPEC% /C taskkill /F /IM BridgeWrapper.exe /T 2>nul & taskkill /F /IM VolumetricaBridge.exe /T 2>nul & taskkill /F /IM Deepchart.Core.exe /T 2>nul & taskkill /F /IM Deepchart.exe /T 2>nul"
 WshShell.Run strCmd, 0, True
+' Kill python / pythonw processes scoped by command line (avoid killing unrelated Python)
+Dim wmi, procCol, proc
+Set wmi = GetObject("winmgmts:{impersonationLevel=impersonate}!\\.\root\cimv2")
+For Each procName In Array("python.exe", "pythonw.exe")
+    Set procCol = wmi.ExecQuery("select * from Win32_Process where Name='" & procName & "'")
+    For Each proc In procCol
+        If InStr(proc.CommandLine, strRepo) > 0 Then
+            proc.Terminate()
+        End If
+    Next
+Next
 On Error Goto 0
 
 WScript.Sleep 3000

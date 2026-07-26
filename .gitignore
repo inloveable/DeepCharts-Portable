@@ -8,9 +8,8 @@ userdata/DPC_Log_*.log
 config_local.py
 .python_path
 
-# === Generated server certs (regenerated per-machine by ensure_ca) ===
-certs/mitm_ca/cert.pem
-certs/mitm_ca/key.pem
+# === Generated CA + server certs (regenerated per-machine by ensure_ca) ===
+certs/mitm_ca/
 
 # === Personal trading data ===
 userdata/Trading Account/

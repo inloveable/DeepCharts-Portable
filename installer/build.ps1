@@ -20,18 +20,7 @@ $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $payloadDir = Join-Path $scriptRoot "payload"
 $issFile = Join-Path $scriptRoot "DeepCharts.iss"
 $outputDir = Join-Path (Split-Path -Parent $scriptRoot) "output"
-$iscc = $null
-$isccCandidates = @(
-    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-    "C:\Program Files\Inno Setup 6\ISCC.exe",
-    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-)
-foreach ($candidate in $isccCandidates) {
-    if (Test-Path $candidate) { $iscc = $candidate; break }
-}
-if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
+$iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  DeepCharts Portable Installer Build" -ForegroundColor Cyan
@@ -48,26 +37,6 @@ if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue | Sel
 if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source }
 if (-not $python) { throw "Python not found. Set PYTHON_EXE or .python_path." }
 Write-Host "  Python: $python" -ForegroundColor Gray
-
-# ─── 0b. Install Python build dependencies ──────────────────────────────────────
-Write-Host "[0b/6] Installing Python build dependencies (pyinstaller, crypto, websockets, protobuf)..." -ForegroundColor White
-try {
-    $pipOut = & $python -m pip install pyinstaller cryptography websockets protobuf -q 2>&1
-    Write-Host "  [+] Dependencies installed" -ForegroundColor Green
-} catch {
-    Write-Host "  [!] pip install warning (non-fatal): $($_.Exception.Message)" -ForegroundColor Yellow
-    Write-Host "  Continuing anyway (may fail at PyInstaller step)" -ForegroundColor Yellow
-}
-
-# ─── 0c. Verify Inno Setup is available ─────────────────────────────────────────
-Write-Host "[0c/6] Checking Inno Setup..." -ForegroundColor White
-if (-not (Test-Path $iscc)) {
-    Write-Host "  [!] Inno Setup not found at: $iscc" -ForegroundColor Red
-    Write-Host "  Install Inno Setup 6.3+ from: https://jrsoftware.org/isdl.php" -ForegroundColor Red
-    Write-Host "  (Default install path is C:\Program Files (x86)\Inno Setup 6\)" -ForegroundColor Red
-    throw "Inno Setup 6 required"
-}
-Write-Host "  [+] ISCC.exe found" -ForegroundColor Green
 
 # ─── 1. Build Launcher (csc.exe) ────────────────────────────────────────────────
 Write-Host "[1/6] Building Deepchart.exe (csc)..." -ForegroundColor White
@@ -108,66 +77,47 @@ if (Test-Path $proxyBuildDir) { Remove-Item $proxyBuildDir -Recurse -Force }
 if (Test-Path $proxyDistDir) { Remove-Item $proxyDistDir -Recurse -Force }
 
 # Bundle both proxy scripts into one directory
-$proxyLog = Join-Path $proxyBuildDir "pyinstaller_proxy.log"
-New-Item -ItemType Directory -Path $proxyBuildDir -Force | Out-Null
-$pyArgs = @(
-    "-m", "PyInstaller",
-    "--noconfirm", "--onedir", "--name", "DeepChartsProxy",
-    "--add-data", "$proxyMitmDir\config.py;.",
-    "--add-data", "$proxyMitmDir\requirements.txt;.",
-    "--paths", "$proxyMitmDir",
-    "--paths", (Join-Path (Join-Path $RepoRoot "proxy") "cqg"),
-    "--hidden-import", "WebAPI",
-    "--hidden-import", "WebAPI.webapi_2_pb2",
-    "--hidden-import", "WebAPI.user_session_2_pb2",
-    "--hidden-import", "WebAPI.historical_2_pb2",
-    "--hidden-import", "WebAPI.market_data_2_pb2",
-    "--hidden-import", "common",
-    "--hidden-import", "common.shared_1_pb2",
-    "--hidden-import", "common.decimal_pb2",
-    "--hidden-import", "queue",
-    "--hidden-import", "google",
-    "--hidden-import", "google.protobuf",
-    "--collect-all", "google",
-    "--collect-submodules", "WebAPI",
-    "--collect-submodules", "common",
-    "--distpath", $proxyDistDir,
-    "--workpath", $proxyBuildDir,
-    (Join-Path $proxyMitmDir "bridge_mitm_proxy.py")
-)
-# Temporarily allow stderr output (PyInstaller writes INFO to stderr)
-$oldEAP = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
-& $python $pyArgs 2>&1 | Tee-Object -FilePath $proxyLog
-$ErrorActionPreference = $oldEAP
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller proxy build failed (exit $LASTEXITCODE)" }
-if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsProxy"))) { throw "PyInstaller proxy build failed - output not found" }
+$pyOut = Join-Path $env:TEMP "pyi_proxy_out.txt"
+& $python -m PyInstaller `
+    --noconfirm --onedir --name DeepChartsProxy `
+    --add-data "$proxyMitmDir\config.py;." `
+    --add-data "$proxyMitmDir\requirements.txt;." `
+    --paths "$proxyMitmDir" `
+    --paths (Join-Path (Join-Path $RepoRoot "proxy") "cqg") `
+    --hidden-import WebAPI `
+    --hidden-import WebAPI.webapi_2_pb2 `
+    --hidden-import WebAPI.user_session_2_pb2 `
+    --hidden-import WebAPI.historical_2_pb2 `
+    --hidden-import WebAPI.market_data_2_pb2 `
+    --hidden-import common `
+    --hidden-import common.shared_1_pb2 `
+    --hidden-import common.decimal_pb2 `
+    --collect-submodules WebAPI `
+    --collect-submodules common `
+    --distpath $proxyDistDir `
+    --workpath $proxyBuildDir `
+    (Join-Path $proxyMitmDir "bridge_mitm_proxy.py") > $pyOut 2>&1
+if ($LASTEXITCODE -ne 0) { Get-Content $pyOut -Tail 20; throw "PyInstaller proxy build failed (exit: $LASTEXITCODE)" }
+Remove-Item $pyOut -Force
 
-# Also bundle vol_hist_server
-$histLog = Join-Path $proxyBuildDir "pyinstaller_hist.log"
-$pyArgs = @(
-    "-m", "PyInstaller",
-    "--noconfirm", "--onedir", "--name", "DeepChartsHistServer",
-    "--add-data", "$proxyMitmDir\config.py;.",
-    "--paths", "$proxyMitmDir",
-    "--paths", (Join-Path (Join-Path $RepoRoot "proxy") "cqg"),
-    "--hidden-import", "WebAPI",
-    "--hidden-import", "queue",
-    "--hidden-import", "google",
-    "--hidden-import", "google.protobuf",
-    "--collect-all", "google",
-    "--hidden-import", "websockets",
-    "--collect-submodules", "WebAPI",
-    "--collect-submodules", "common",
-    "--distpath", $proxyDistDir,
-    "--workpath", $proxyBuildDir,
-    (Join-Path $proxyMitmDir "vol_hist_server.py")
-)
-$ErrorActionPreference = "Continue"
-& $python $pyArgs 2>&1 | Tee-Object -FilePath $histLog
-$ErrorActionPreference = $oldEAP
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller hist server build failed (exit $LASTEXITCODE)" }
-if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsHistServer"))) { throw "PyInstaller hist server build failed - output not found" }
+if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsProxy"))) { throw "PyInstaller proxy dist not found" }
+
+$pyOut = Join-Path $env:TEMP "pyi_hist_out.txt"
+& $python -m PyInstaller `
+    --noconfirm --onedir --name DeepChartsHistServer `
+    --add-data "$proxyMitmDir\config.py;." `
+    --paths "$proxyMitmDir" `
+    --paths (Join-Path (Join-Path $RepoRoot "proxy") "cqg") `
+    --hidden-import WebAPI `
+    --collect-submodules WebAPI `
+    --collect-submodules common `
+    --distpath $proxyDistDir `
+    --workpath $proxyBuildDir `
+    (Join-Path $proxyMitmDir "vol_hist_server.py") > $pyOut 2>&1
+if ($LASTEXITCODE -ne 0) { Get-Content $pyOut -Tail 20; throw "PyInstaller hist server build failed (exit: $LASTEXITCODE)" }
+Remove-Item $pyOut -Force
+
+if (-not (Test-Path (Join-Path $proxyDistDir "DeepChartsHistServer"))) { throw "PyInstaller hist server dist not found" }
 
 # Stage proxy bundles into payload
 if (Test-Path $proxyPayloadDir) { Remove-Item $proxyPayloadDir -Recurse -Force }
@@ -179,10 +129,10 @@ $proxySize = [math]::Round((Get-ChildItem $proxyPayloadDir -Recurse -File | Meas
 Write-Host "  [+] Proxy bundles staged ($proxySize MB)" -ForegroundColor Green
 
 # ─── 3. Stage app/ (Core + Bridge + DLLs) ───────────────────────────────────────
-Write-Host "[3/6] Staging payload files..." -ForegroundColor White
+Write-Host "[3/7] Staging payload files..." -ForegroundColor White
 $appSrc = Join-Path $RepoRoot "app"
 $appDst = Join-Path $payloadDir "app"
-robocopy $appSrc $appDst /E /XF *.pdb *.config.backup /NFL /NDL /NJH /NJS /NC /NS /NP 2>$null
+robocopy $appSrc $appDst /E /XF *.pdb *.xml *.config.backup /NFL /NDL /NJH /NJS /NC /NS /NP 2>$null
 
 # Ensure bridge config has xmlSerializerUseReflection
 $bridgeCfg = Join-Path $appDst "bridge\VolumetricaBridge.exe.config"
@@ -194,12 +144,53 @@ if (Test-Path $bridgeCfg) {
     }
 }
 
-# ─── 4. Stage certs & userdata ──────────────────────────────────────────────────
+# ─── 4. Generate CA certificate (if missing) ────────────────────────────────────
+Write-Host "[4/7] Generating CA certificate..." -ForegroundColor White
 $certsSrc = Join-Path $RepoRoot "certs\mitm_ca"
+$caCertFile = Join-Path $certsSrc "ca.pem"
+if (-not (Test-Path $caCertFile)) {
+    New-Item -ItemType Directory -Path $certsSrc -Force | Out-Null
+    $certGenPy = [System.IO.Path]::GetTempFileName() + ".py"
+    @"
+from cryptography import x509
+from cryptography.x509.oid import NameOID
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+import datetime, os, sys
+
+key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+subject = issuer = x509.Name([
+    x509.NameAttribute(NameOID.COUNTRY_NAME, 'US'),
+    x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'DeepCharts Portable'),
+    x509.NameAttribute(NameOID.COMMON_NAME, 'DeepCharts MITM CA'),
+])
+cert = (x509.CertificateBuilder()
+    .subject_name(subject)
+    .issuer_name(issuer)
+    .public_key(key.public_key())
+    .serial_number(x509.random_serial_number())
+    .not_valid_before(datetime.datetime.utcnow())
+    .not_valid_after(datetime.datetime.utcnow() + datetime.timedelta(days=3650))
+    .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+    .sign(key, hashes.SHA256()))
+
+with open(os.path.join(sys.argv[1], 'ca.pem'), 'wb') as f:
+    f.write(cert.public_bytes(serialization.Encoding.PEM))
+with open(os.path.join(sys.argv[1], 'ca.key'), 'wb') as f:
+    f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+print('CA certificate generated')
+"@ | Set-Content -Path $certGenPy -Encoding ASCII
+    & $python $certGenPy $certsSrc 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-Host "  [!] CA cert generation failed (non-fatal)" -ForegroundColor Yellow }
+    Remove-Item $certGenPy -Force
+}
+Write-Host "  [+] CA certificate ready" -ForegroundColor Green
+
+# ─── 5. Stage certs & userdata ──────────────────────────────────────────────────
 $certsDst = Join-Path $payloadDir "certs\mitm_ca"
 New-Item -ItemType Directory -Path $certsDst -Force | Out-Null
 if (Test-Path $certsSrc) {
-    Copy-Item (Join-Path $certsSrc "*") $certsDst -Force -Exclude @("cert.pem", "key.pem")
+    Copy-Item (Join-Path $certsSrc "*") $certsDst -Force -Exclude @("cert.pem", "key.pem", "ca.key")
 }
 
 $userdataSrc = Join-Path $RepoRoot "userdata"
@@ -208,7 +199,7 @@ if (Test-Path $userdataSrc) {
     robocopy $userdataSrc $userdataDst /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>$null
 }
 
-# ─── 5. Remove built-in launchers from app/ (we ship our own) ───────────────────
+# ─── 6. Remove built-in launchers from app/ (we ship our own) ───────────────────
 # Only remove if it's the OLD legacy version (Deepchart.Core.exe exists)
 $coreExe = Join-Path $appDst "Deepchart.Core.exe"
 $newAppExe = Join-Path $appDst "Deepchart.exe"
@@ -225,7 +216,7 @@ if (Test-Path $coreExe) {
 # ============================================
 # COMPILE INNO SETUP
 # ============================================
-Write-Host "[4/6] Compiling Inno Setup installer..." -ForegroundColor White
+Write-Host "[7/7] Compiling Inno Setup installer..." -ForegroundColor White
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 
 $isccArgs = @(
@@ -246,7 +237,7 @@ Write-Host "  [+] Installer: $($setupExe.FullName) ($([math]::Round($setupExe.Le
 # SIGN (OPTIONAL)
 # ============================================
 if ($Sign -and $CertPath) {
-    Write-Host "[5/6] Signing installer..." -ForegroundColor White
+    Write-Host "    [+] Signing installer..." -ForegroundColor White
     if (-not (Test-Path $CertPath)) { throw "Certificate not found: $CertPath" }
     & signtool sign /f $CertPath /p $CertPassword /tr $TimestampUrl /td sha256 /fd sha256 $setupExe.FullName
     if ($LASTEXITCODE -eq 0) {

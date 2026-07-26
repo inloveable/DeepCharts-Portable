@@ -2,9 +2,9 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.IO.Compression;
 using System.Net.NetworkInformation;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -33,6 +33,59 @@ class DeepChartsApp
 
 class MainForm : Form
 {
+    // ─── Job Object (auto-kill children on crash) ──────────────────────────────
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr hJob, int JobObjectInfoClass,
+        IntPtr lpJobObjectInfo, int cbJobObjectInfoLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    const int JobObjectExtendedLimitInformation = 9;
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public IntPtr MinimumWorkingSetSize;
+        public IntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public IntPtr Affinity;
+        public uint ChildProcessCount;
+        public uint Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public uint ProcessMemoryLimit;
+        public uint JobMemoryLimit;
+        public uint PeakProcessMemoryUsed;
+        public uint PeakJobMemoryUsed;
+    }
+
+    IntPtr _jobHandle;
+    readonly object _stateLock = new object();
+
     string BaseDir;
     string DataDir;
     string PythonExe;
@@ -56,9 +109,12 @@ class MainForm : Form
     bool Running;
     string SavedUser;
     string SavedPass;
+    string CredFilePath;
     string LastLogPath;
     long LastLogOffset;
+    long LastHealthOffset;
     int LauncherPid;
+    int CoreDisconnectedCount;
     NotifyIcon TrayIcon;
 
     public MainForm()
@@ -71,8 +127,18 @@ class MainForm : Form
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
 
-        // Auto-deploy userdata on first launch
-        DeployUserData();
+        // Create job object: auto-terminate child processes if launcher crashes
+        _jobHandle = CreateJobObject(IntPtr.Zero, null);
+        if (_jobHandle != IntPtr.Zero)
+        {
+            var jobInfo = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            jobInfo.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            int sz = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+            IntPtr ptr = Marshal.AllocHGlobal(sz);
+            Marshal.StructureToPtr(jobInfo, ptr, false);
+            SetInformationJobObject(_jobHandle, JobObjectExtendedLimitInformation, ptr, sz);
+            Marshal.FreeHGlobal(ptr);
+        }
 
         // Port configuration (can be overridden via environment variables)
         int p;
@@ -91,7 +157,6 @@ class MainForm : Form
                     && !File.Exists(Path.Combine(BaseDir, "app", "Deepchart.Core.exe"));
         PythonExe = FindPython();
         LoadCreds();
-        DeployUserData();
 
         TableLayoutPanel tbl = new TableLayoutPanel();
         tbl.Dock = DockStyle.Fill;
@@ -198,13 +263,6 @@ class MainForm : Form
         Log("Version: " + (IsNewVersion ? "v15.6.7 (new)" : "legacy"));
         Log("Python: " + (PythonExe ?? "NOT FOUND"));
 
-        // Auto-start after form is fully shown and ready
-        this.Shown += (s, e) => {
-            Thread t = new Thread(AutoStart);
-            t.IsBackground = true;
-            t.Start();
-        };
-
         HealthTimer = new System.Windows.Forms.Timer();
         HealthTimer.Interval = 3000;
         HealthTimer.Tick += HealthTimer_Tick;
@@ -214,17 +272,25 @@ class MainForm : Form
         LogTimer.Interval = 2000;
         LogTimer.Tick += LogTimer_Tick;
         LogTimer.Start();
+
+        Thread startup = new Thread(AutoStart);
+        startup.IsBackground = true;
+        startup.Start();
     }
 
     void MainForm_FormClosing(object sender, FormClosingEventArgs e)
     {
-        if (Running || ProxyProc != null || HistProc != null)
+        // Let Application.Exit() from the tray Exit menu proceed
+        if (e.CloseReason == CloseReason.ApplicationExitCall)
         {
-            e.Cancel = true;
-            this.WindowState = FormWindowState.Minimized;
-            this.Hide();
-            TrayIcon.ShowBalloonTip(1000, "DeepCharts Portable", "Running in background. Double-click tray icon to restore.", ToolTipIcon.Info);
+            TrayIcon.Visible = false;
+            return;
         }
+        // Otherwise minimize to tray instead of closing
+        e.Cancel = true;
+        this.WindowState = FormWindowState.Minimized;
+        this.Hide();
+        TrayIcon.ShowBalloonTip(1000, "DeepCharts Portable", "Running in background. Double-click tray icon to restore.", ToolTipIcon.Info);
     }
 
     Label MakeStatus(string name)
@@ -296,71 +362,6 @@ class MainForm : Form
         {
             SavedUser = "";
             SavedPass = "";
-        }
-    }
-
-    void DeployUserData()
-    {
-        string markerFile = Path.Combine(DataDir, ".userdata_deployed");
-        if (File.Exists(markerFile)) return;
-
-        string srcUserData = Path.Combine(BaseDir, "userdata");
-        string dstUserData = Path.Combine(DataDir);
-
-        if (!Directory.Exists(srcUserData))
-        {
-            Log("[USERDATA] Source not found: " + srcUserData);
-            return;
-        }
-
-        try
-        {
-            Log("[USERDATA] Deploying templates and settings to " + dstUserData);
-            int copied = 0;
-
-            foreach (string dirPath in Directory.GetDirectories(srcUserData, "*", SearchOption.AllDirectories))
-            {
-                string relPath = dirPath.Substring(srcUserData.Length + 1);
-                string dstDir = Path.Combine(dstUserData, relPath);
-                Directory.CreateDirectory(dstDir);
-            }
-
-            foreach (string filePath in Directory.GetFiles(srcUserData, "*", SearchOption.AllDirectories))
-            {
-                string relPath = filePath.Substring(srcUserData.Length + 1);
-                string dstFile = Path.Combine(dstUserData, relPath);
-                string dstDir = Path.GetDirectoryName(dstFile);
-                Directory.CreateDirectory(dstDir);
-
-                File.Copy(filePath, dstFile, true);
-                copied++;
-
-                // Sanitize hardcoded user paths in config XMLs (e.g. <DBFolder>C:\Users\OldUser\...)
-                if (relPath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                {
-                    string content = File.ReadAllText(dstFile);
-                    if (content.IndexOf("C:\\Users\\", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                        string sanitized = System.Text.RegularExpressions.Regex.Replace(
-                            content,
-                            @"C:\\Users\\[^\\]+",
-                            userProfile);
-                        if (sanitized != content)
-                        {
-                            File.WriteAllText(dstFile, sanitized);
-                            Log("[USERDATA] Sanitized hardcoded user paths in " + relPath);
-                        }
-                    }
-                }
-            }
-
-            File.WriteAllText(markerFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            Log("[USERDATA] Deployed " + copied + " files");
-        }
-        catch (Exception ex)
-        {
-            Log("[USERDATA] Deploy failed: " + ex.Message);
         }
     }
 
@@ -480,19 +481,28 @@ class MainForm : Form
 
     void SetEnv()
     {
-        Environment.SetEnvironmentVariable("DEEPCHARTS_INSTALL_DIR", BaseDir, EnvironmentVariableTarget.Process);
         if (!string.IsNullOrEmpty(SavedUser))
         {
-            Environment.SetEnvironmentVariable("CQG_USERNAME", SavedUser, EnvironmentVariableTarget.Process);
-            Environment.SetEnvironmentVariable("CQG_PASSWORD", SavedPass, EnvironmentVariableTarget.Process);
-            Log("CQG env set (user=" + SavedUser + ", len=" + SavedUser.Length + ")");
+            string credFile = Path.Combine(BaseDir, ".creds_" + LauncherPid);
+            try
+            {
+                // Write credentials to a file with default (user-only) permissions
+                // instead of process env vars which are visible to all processes via WMI.
+                File.WriteAllLines(credFile, new[] { SavedUser, SavedPass });
+                Environment.SetEnvironmentVariable("CQG_CRED_FILE", credFile, EnvironmentVariableTarget.Process);
+                CredFilePath = credFile;
+                Log("CQG cred file created: " + credFile);
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR writing cred file: " + ex.Message);
+            }
         }
     }
 
     void StartAll()
     {
-        if (Running) return;
-        Running = true;
+        lock (_stateLock) { if (Running) return; }
 
         string histBundle = Path.Combine(BaseDir, "proxy", "DeepChartsHistServer", "DeepChartsHistServer.exe");
         string proxyBundle = Path.Combine(BaseDir, "proxy", "DeepChartsProxy", "DeepChartsProxy.exe");
@@ -618,6 +628,7 @@ if (File.Exists(newApp))
                 return;
             }
 
+            lock (_stateLock) { Running = true; }
             this.BeginInvoke((MethodInvoker)delegate
             {
                 BtnStart.Enabled = false;
@@ -725,18 +736,18 @@ if (File.Exists(newApp))
     {
         Log("[STOP] Stopping all services...");
 
-        if (ProxyProc != null && !ProxyProc.HasExited)
+        // Snapshot process references atomically, then kill outside lock
+        Process sp, sh, sb, sa;
+        lock (_stateLock)
         {
-            try { ProxyProc.Kill(); ProxyProc.WaitForExit(3000); Log("[STOP] Proxy killed"); } catch { }
+            sp = ProxyProc; sh = HistProc; sb = BridgeProc; sa = AppProc;
         }
-        if (HistProc != null && !HistProc.HasExited)
-        {
-            try { HistProc.Kill(); HistProc.WaitForExit(3000); Log("[STOP] HistServer killed"); } catch { }
-        }
-        if (BridgeProc != null && !BridgeProc.HasExited)
-        {
-            try { BridgeProc.Kill(); BridgeProc.WaitForExit(3000); Log("[STOP] Bridge killed"); } catch { }
-        }
+        if (sp != null && !sp.HasExited)
+            try { sp.Kill(); sp.WaitForExit(3000); Log("[STOP] Proxy killed"); } catch { }
+        if (sh != null && !sh.HasExited)
+            try { sh.Kill(); sh.WaitForExit(3000); Log("[STOP] HistServer killed"); } catch { }
+        if (sb != null && !sb.HasExited)
+            try { sb.Kill(); sb.WaitForExit(3000); Log("[STOP] Bridge killed"); } catch { }
 
         string[] appNames = IsNewVersion
             ? new string[] { "Deepchart" }
@@ -756,11 +767,18 @@ if (File.Exists(newApp))
             }
         }
 
-        ProxyProc = null;
-        HistProc = null;
-        BridgeProc = null;
-        AppProc = null;
-        Running = false;
+        if (!string.IsNullOrEmpty(CredFilePath) && File.Exists(CredFilePath))
+        {
+            try { File.Delete(CredFilePath); Log("[STOP] Cred file removed"); }
+            catch (Exception ex) { Log("[STOP] Failed to remove cred file: " + ex.Message); }
+        }
+
+        lock (_stateLock)
+        {
+            ProxyProc = null; HistProc = null;
+            BridgeProc = null; AppProc = null;
+            Running = false;
+        }
         this.BeginInvoke((MethodInvoker)delegate
         {
             BtnStart.Enabled = true;
@@ -778,7 +796,9 @@ if (File.Exists(newApp))
 
     bool IsAppRunning()
     {
-        if (IsProcessAlive(AppProc))
+        bool live;
+        lock (_stateLock) { live = IsProcessAlive(AppProc); }
+        if (live)
             return true;
 
         try
@@ -793,7 +813,7 @@ if (File.Exists(newApp))
                     if (proc.Id == LauncherPid) continue;
                     if (!proc.HasExited)
                     {
-                        AppProc = proc;
+                        lock (_stateLock) { AppProc = proc; }
                         Log("[HEALTH] Found running app PID " + proc.Id);
                         return true;
                     }
@@ -804,88 +824,165 @@ if (File.Exists(newApp))
         return false;
     }
 
-int CountProxyConnections()
-        {
-            try
-            {
-                string logDir = FindLogDir();
-                if (logDir == null) return 0;
-                string[] files = Directory.GetFiles(logDir, "bridge_mitm_*.log");
-                if (files.Length == 0) return 0;
-                string latest = files[0];
-                foreach (string f in files)
-                {
-                    if (File.GetLastWriteTime(f) > File.GetLastWriteTime(latest)) latest = f;
-                }
-                string content = File.ReadAllText(latest, Encoding.UTF8);
-                int count = 0;
-                foreach (string line in content.Split('\n'))
-                {
-                    if (line.Contains("[+] Connected") || line.Contains("[C->S] WebSocket") || line.Contains("login_success"))
-                        count++;
-                }
-                return count;
-            }
-            catch { return 0; }
-        }
-
-    bool IsCqgConnected()
+    string ReadNewLogChunk(ref long offset)
     {
         try
         {
             string logDir = FindLogDir();
-            if (logDir == null) return false;
+            if (logDir == null) return "";
             string[] files = Directory.GetFiles(logDir, "bridge_mitm_*.log");
-            if (files.Length == 0) return false;
+            if (files.Length == 0) return "";
             string latest = files[0];
             foreach (string f in files)
-            {
                 if (File.GetLastWriteTime(f) > File.GetLastWriteTime(latest)) latest = f;
+
+            FileInfo info = new FileInfo(latest);
+            if (LastLogPath != latest)
+            {
+                LastLogPath = latest;
+                offset = 0;
+                LastHealthOffset = 0;
             }
-            string content = File.ReadAllText(latest, Encoding.UTF8);
-            // Check for LOGON_RESULT with code=0 (successful CQG login)
-            return content.Contains("LOGON_RESULT: code=0");
+            if (offset >= info.Length) return "";
+
+            using (FileStream fs = new FileStream(latest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                fs.Seek(offset, SeekOrigin.Begin);
+                int toRead = (int)Math.Min(65536, info.Length - offset);
+                byte[] buf = new byte[toRead];
+                int read = fs.Read(buf, 0, toRead);
+                offset += read;
+                return Encoding.UTF8.GetString(buf, 0, read);
+            }
         }
-        catch { return false; }
+        catch { return ""; }
+    }
+
+    void ReadHealthLog(out int connections, out bool cqgConnected)
+    {
+        connections = 0;
+        cqgConnected = false;
+        try
+        {
+            string chunk = ReadNewLogChunk(ref LastHealthOffset);
+            if (string.IsNullOrEmpty(chunk)) return;
+            foreach (string line in chunk.Split('\n'))
+            {
+                if (line.Contains("[+] Connected") || line.Contains("[C->S] WebSocket") || line.Contains("login_success"))
+                    connections++;
+                if (line.Contains("LOGON_RESULT: code=0"))
+                    cqgConnected = true;
+            }
+        }
+        catch { }
+    }
+
+    bool IsCoreConnectedToBridge()
+    {
+        try
+        {
+            if (AppProc == null) return false;
+            int pid = AppProc.Id;
+            var psi = new ProcessStartInfo("netstat", "-ano")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using (var p = Process.Start(psi))
+            {
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(3000);
+                string pidStr = pid.ToString();
+                foreach (string line in output.Split('\n'))
+                {
+                    string t = line.Trim();
+                    if (!t.Contains("ESTABLISHED")) continue;
+                    if (!t.Contains(pidStr)) continue;
+                    if (t.Contains(":1100") || t.Contains(":1101") || t.Contains(":1102") || t.Contains(":1103"))
+                        return true;
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     void HealthTimer_Tick(object sender, EventArgs e)
     {
-        bool proxyOk = IsProcessAlive(ProxyProc);
-        bool histOk = IsProcessAlive(HistProc);
-        bool appOk = IsAppRunning();
+        bool proxyOk, histOk, appOk, running;
+        Process proxy;
+        lock (_stateLock)
+        {
+            proxy = ProxyProc;
+            proxyOk = IsProcessAlive(ProxyProc);
+            histOk = IsProcessAlive(HistProc);
+            appOk = IsAppRunning();
+            running = Running;
+        }
         bool portProxy = IsPortOpen(ProxyPort);
         bool portHist = IsPortOpen(HistPort);
-        bool hasCqgTraffic = Running && CountProxyConnections() > 0;
-        bool cqgConnected = IsCqgConnected();
+        int connCount; bool cqgConnected;
+        ReadHealthLog(out connCount, out cqgConnected);
 
-        SetStatus(LblProxy, Running && proxyOk && portProxy);
-        SetStatus(LblHistSrv, Running && histOk && portHist);
-        SetStatus(LblApp, Running && appOk);
-        // CQG status: green only if proxy is up AND CQG WebSocket is actually connected
-        SetStatus(LblCQG, Running && proxyOk && cqgConnected);
+        SetStatus(LblProxy, running && proxyOk && portProxy);
+        SetStatus(LblHistSrv, running && histOk && portHist);
+        SetStatus(LblApp, running && appOk);
+        SetStatus(LblCQG, running && proxyOk && cqgConnected);
 
-        if (!Running) return;
+        if (!running) return;
 
-        if (!proxyOk && ProxyProc != null && !ProxyProc.HasExited == false)
+        if (!proxyOk && proxy != null)
         {
-            if (proxyOk == false && ProxyProc != null)
+            lock (_stateLock)
             {
-                Log("[!] Proxy crashed (exit=" + ProxyProc.ExitCode + ") — restarting...");
+                if (ProxyProc != null && !ProxyProc.HasExited)
+                    return;
+                Log("[!] Proxy crashed — restarting...");
                 ProxyProc = null;
-                Thread restart = new Thread(RestartProxy);
-                restart.IsBackground = true;
-                restart.Start();
             }
+            Thread restart = new Thread(RestartProxy);
+            restart.IsBackground = true;
+            restart.Start();
         }
 
-        if (!histOk && HistProc != null)
+        if (!histOk)
         {
-            Log("[!] HistServer crashed — restarting...");
-            HistProc = null;
+            lock (_stateLock)
+            {
+                if (HistProc != null && !HistProc.HasExited)
+                    return;
+                Log("[!] HistServer crashed — restarting...");
+                HistProc = null;
+            }
             Thread restart = new Thread(RestartHist);
             restart.IsBackground = true;
             restart.Start();
+        }
+
+        // Detect zombie Core: process alive but disconnected from Bridge
+        if (appOk)
+        {
+            bool connected = IsCoreConnectedToBridge();
+            lock (_stateLock)
+            {
+                if (connected)
+                {
+                    CoreDisconnectedCount = 0;
+                }
+                else
+                {
+                    CoreDisconnectedCount++;
+                    if (CoreDisconnectedCount >= 10)
+                    {
+                        Log("[!] Core disconnected from Bridge for 30s — restarting BridgeWrapper+Core...");
+                        CoreDisconnectedCount = 0;
+                        Thread restart = new Thread(RestartBridgeWrapper);
+                        restart.IsBackground = true;
+                        restart.Start();
+                    }
+                }
+            }
         }
     }
 
@@ -893,11 +990,13 @@ int CountProxyConnections()
     {
         try
         {
+            Process p;
             string proxyBundle = Path.Combine(BaseDir, "proxy", "DeepChartsProxy", "DeepChartsProxy.exe");
             if (File.Exists(proxyBundle))
             {
-                ProxyProc = StartHidden(proxyBundle, "", Path.GetDirectoryName(proxyBundle));
-                Log("[RESTART] Proxy PID: " + ProxyProc.Id);
+                p = StartHidden(proxyBundle, "", Path.GetDirectoryName(proxyBundle));
+                lock (_stateLock) { ProxyProc = p; }
+                Log("[RESTART] Proxy PID: " + p.Id);
             }
             else if (PythonExe != null)
             {
@@ -905,8 +1004,9 @@ int CountProxyConnections()
                 string bridgeProxy = Path.Combine(proxyDir, "bridge_mitm_proxy.py");
                 if (File.Exists(bridgeProxy))
                 {
-                    ProxyProc = StartHidden(PythonExe, "\"" + bridgeProxy + "\"", proxyDir);
-                    Log("[RESTART] Proxy (script) PID: " + ProxyProc.Id);
+                    p = StartHidden(PythonExe, "\"" + bridgeProxy + "\"", proxyDir);
+                    lock (_stateLock) { ProxyProc = p; }
+                    Log("[RESTART] Proxy (script) PID: " + p.Id);
                 }
             }
         }
@@ -920,11 +1020,13 @@ int CountProxyConnections()
     {
         try
         {
+            Process p;
             string histBundle = Path.Combine(BaseDir, "proxy", "DeepChartsHistServer", "DeepChartsHistServer.exe");
             if (File.Exists(histBundle))
             {
-                HistProc = StartHidden(histBundle, "", Path.GetDirectoryName(histBundle));
-                Log("[RESTART] HistServer PID: " + HistProc.Id);
+                p = StartHidden(histBundle, "", Path.GetDirectoryName(histBundle));
+                lock (_stateLock) { HistProc = p; }
+                Log("[RESTART] HistServer PID: " + p.Id);
             }
             else if (PythonExe != null)
             {
@@ -932,14 +1034,87 @@ int CountProxyConnections()
                 string histScript = Path.Combine(proxyDir, "vol_hist_server.py");
                 if (File.Exists(histScript))
                 {
-                    HistProc = StartHidden(PythonExe, "\"" + histScript + "\"", proxyDir);
-                    Log("[RESTART] HistServer (script) PID: " + HistProc.Id);
+                    p = StartHidden(PythonExe, "\"" + histScript + "\"", proxyDir);
+                    lock (_stateLock) { HistProc = p; }
+                    Log("[RESTART] HistServer (script) PID: " + p.Id);
                 }
             }
         }
         catch (Exception ex)
         {
             Log("[RESTART] HistServer failed: " + ex.Message);
+        }
+    }
+
+    void RestartBridgeWrapper()
+    {
+        try
+        {
+            // Snapshot process refs under lock, then kill outside lock
+            Process oldBridge, oldApp;
+            lock (_stateLock) { oldBridge = BridgeProc; oldApp = AppProc; }
+            if (oldBridge != null && IsProcessAlive(oldBridge))
+            {
+                int pid = oldBridge.Id;
+                oldBridge.Kill();
+                oldBridge.WaitForExit(10000);
+                Log("[RESTART] Killed BridgeWrapper (PID " + pid + ")");
+            }
+            if (oldApp != null && IsProcessAlive(oldApp))
+            {
+                int pid = oldApp.Id;
+                oldApp.Kill();
+                oldApp.WaitForExit(5000);
+                Log("[RESTART] Killed Core (PID " + pid + ")");
+            }
+            lock (_stateLock) { BridgeProc = null; AppProc = null; }
+
+            // Wait for ports to free
+            Thread.Sleep(2000);
+
+            // Start BridgeWrapper
+            string bridgeExe = Path.Combine(BaseDir, IsNewVersion ? "app" : "bridge", "BridgeWrapper.exe");
+            if (!File.Exists(bridgeExe))
+                bridgeExe = Path.Combine(BaseDir, IsNewVersion ? "app" : "bridge", "VolumetricaBridge.exe");
+            if (File.Exists(bridgeExe))
+            {
+                string bridgeArgs = "";
+                string bridgeDir = Path.GetDirectoryName(bridgeExe);
+                // BridgeWrapper takes the bridge exe as first arg
+                string volBridge = Path.Combine(bridgeDir, "VolumetricaBridge.exe");
+                string coreExe = Path.Combine(bridgeDir, IsNewVersion ? "Deepchart.exe" : "Deepchart.Core.exe");
+                if (bridgeExe.EndsWith("BridgeWrapper.exe") && File.Exists(volBridge))
+                    bridgeArgs = "\"" + volBridge + "\"";
+                if (File.Exists(coreExe))
+                    bridgeArgs += " \"" + coreExe + "\"";
+
+                Process bp = StartHidden(bridgeExe, bridgeArgs, bridgeDir);
+                lock (_stateLock) { BridgeProc = bp; }
+                Log("[RESTART] BridgeWrapper PID: " + bp.Id);
+
+                // Give BridgeWrapper time to start bridge and Core
+                for (int i = 0; i < 30; i++)
+                {
+                    Thread.Sleep(1000);
+                    if (IsAppRunning() && IsCoreConnectedToBridge())
+                    {
+                        Log("[RESTART] Core reconnected to Bridge successfully");
+                        return;
+                    }
+                }
+                if (!IsAppRunning())
+                    Log("[RESTART] Core did not start within 30s");
+                else if (!IsCoreConnectedToBridge())
+                    Log("[RESTART] Core started but not connected to Bridge");
+            }
+            else
+            {
+                Log("[RESTART] BridgeWrapper not found at: " + bridgeExe);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("[RESTART] BridgeWrapper failed: " + ex.Message);
         }
     }
 
@@ -974,6 +1149,8 @@ int CountProxyConnections()
         psi.RedirectStandardError = true;
         psi.RedirectStandardOutput = true;
         Process p = Process.Start(psi);
+        if (_jobHandle != IntPtr.Zero)
+            AssignProcessToJobObject(_jobHandle, p.Handle);
         Thread errThread = new Thread(() => {
             try
             {
@@ -1069,24 +1246,17 @@ int CountProxyConnections()
 
     void AppendLog(string msg)
     {
-        if (InvokeRequired)
+        if (TxtLog.InvokeRequired)
         {
-            try { BeginInvoke((MethodInvoker)delegate { AppendLog(msg); }); }
+            try { TxtLog.BeginInvoke((MethodInvoker)delegate { AppendLog(msg); }); }
             catch { }
             return;
         }
-        try
-        {
-            if (TxtLog != null)
-            {
-                TxtLog.AppendText(msg + Environment.NewLine);
-                if (TxtLog.TextLength > 100000)
-                    TxtLog.Text = TxtLog.Text.Substring(TxtLog.TextLength - 60000);
-                TxtLog.SelectionStart = TxtLog.TextLength;
-                TxtLog.ScrollToCaret();
-            }
-        }
-        catch { }
+        TxtLog.AppendText(msg + Environment.NewLine);
+        if (TxtLog.TextLength > 100000)
+            TxtLog.Text = TxtLog.Text.Substring(TxtLog.TextLength - 60000);
+        TxtLog.SelectionStart = TxtLog.TextLength;
+        TxtLog.ScrollToCaret();
     }
 
     void Log(string msg)
@@ -1094,9 +1264,9 @@ int CountProxyConnections()
         AppendLog(DateTime.Now.ToString("HH:mm:ss") + " " + msg);
         try
         {
-            File.AppendAllText(
-                Path.Combine(DataDir, "launcher.log"),
-                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg + "\r\n");
+            string logFile = Path.Combine(DataDir, "launcher.log");
+            using (StreamWriter sw = new StreamWriter(logFile, true))
+                sw.WriteLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg);
         }
         catch { }
     }

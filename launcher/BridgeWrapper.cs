@@ -199,6 +199,14 @@ class BridgeWrapper {
         Log("Per-process monitor ended. Dismissed: " + dismissed);
     }
 
+    static bool IsDeepChartsProcess(uint pid) {
+        try {
+            string name = Process.GetProcessById((int)pid).ProcessName.ToLower();
+            return name == "volumetricabridge" || name == "deepchart" ||
+                   name == "deepchart.core" || name == "bridgewrapper";
+        } catch { return false; }
+    }
+
     static void MonitorGlobalDialogs() {
         int dismissed = 0;
 
@@ -213,6 +221,7 @@ class BridgeWrapper {
 
                     uint pid;
                     GetWindowThreadProcessId(hWnd, out pid);
+                    if (!IsDeepChartsProcess(pid)) return true;
 
                     StringBuilder cn = new StringBuilder(256);
                     GetClassName(hWnd, cn, 256);
