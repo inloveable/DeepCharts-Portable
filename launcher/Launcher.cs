@@ -464,7 +464,7 @@ class MainForm : Form
     void KillOld()
     {
         string[] names = new string[] {
-            "VolumetricaBridge", "BridgeWrapper", "Deepchart.Core",
+            "VolumetricaBridge", "BridgeWrapper", "Deepchart.Core", "Deepchart",
             "DeepChartsProxy", "DeepChartsHistServer"
         };
         foreach (string name in names)
@@ -476,7 +476,49 @@ class MainForm : Form
                 catch { }
             }
         }
-        Thread.Sleep(1000);
+        KillPort(12010);
+        KillPort(443);
+        Thread.Sleep(2000);
+    }
+
+    void KillPort(int port)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("netstat", "-ano")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using (var p = Process.Start(psi))
+            {
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(3000);
+                string portStr = ":" + port;
+                foreach (string line in output.Split('\n'))
+                {
+                    string t = line.Trim();
+                    if (!t.Contains("LISTENING") && !t.Contains("TIME_WAIT") && !t.Contains("ESTABLISHED")) continue;
+                    if (!t.Contains(portStr)) continue;
+                    string[] parts = t.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 5)
+                    {
+                        int pid;
+                        if (int.TryParse(parts[parts.Length - 1], out pid))
+                        {
+                            if (pid == LauncherPid) continue;
+                            try { Process.GetProcessById(pid).Kill(); Log("Killed PID " + pid + " holding port " + port); }
+                            catch { Log("Failed to kill PID " + pid + " on port " + port); }
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("KillPort(" + port + ") error: " + ex.Message);
+        }
     }
 
     void SetEnv()
