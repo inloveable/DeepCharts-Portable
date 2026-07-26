@@ -1,18 +1,26 @@
 # DeepCharts Portable — Work Context
 
-## Session Summary (2026-07-25)
+## Sessions
 
-### Fix 3: Mock bar data for CQG demo server
-CQG demo server (`208.48.16.22`) accepts logon, streams real-time ticks, and resolves symbols, but **never responds to `TIME_BAR_REQUEST` or `TIME_AND_SALES_REQUEST`** — even on weekdays. This caused blank charts on all fresh installs.
+### Session 2026-07-26: Fix 4 — Historical routing bug + build imports
 
-**Fix**: Added `build_bar_response()` in `bridge_mitm_proxy.py` — when the proxy receives a bar request from the Core, it intercepts it (doesn't forward to CQG) and responds locally with 100 mock OHLC bars and 50 mock time-and-sales quotes based on the contract's current price level. Charts now show data immediately on any PC, weekend or weekday. Only affects the main CQG proxy route (port 443); the separate historical connection (port 12010) is unchanged.
+**Root cause of "still not working": `is_historical_route()` in bridge_mitm_proxy.py**
+The function checked `if path == "/": return True`. Every CQG WebSocket upgrade from the Bridge uses path `/`, so **all connections were routed to the mock hist server (port 12010) instead of the real CQG server** (`208.48.16.22:443`). The logon, market data subscriptions, and bar requests never reached CQG.
 
-Completed a full fresh-PC compatibility audit. All self-configuring paths verified. Two bugs fixed during this session:
+**Fix**: `is_historical_route()` now uses ONLY the SNI hostname. CQG connections (`demoapi.cqg.com`) route to CQG; historical connections (`depth-it.historical.deepcharts.com`) route to the mock hist server.
 
-### Critical Fixes Applied
-1. **build.ps1: removed `ca.key` from Exclude list** (line 189) — Previously excluded `ca.key` from the installer payload, but `ensure_ca()` requires it. Without it, `ca.pem` gets regenerated on first run, invalidating the CA cert installed to Windows Trust Store → **TLS errors on every HTTPS request**. Fixed.
+**Other fixes this session:**
+1. **Forwarding logic** (`bridge_mitm_proxy.py:554-562`): Mock bar response is sent to client, but the original frame is ALSO forwarded to CQG. Previously, if the Bridge bundled market data subscriptions in the same frame as bar requests, the subscriptions were silently dropped — charts got candles but never live price updates.
 
-2. **build.ps1: removed `*.xml` from robocopy exclusion** (line 171) — `/XF *.xml` was too broad, excluded `app/Default/SymbolDatabaseList.xml` (21.8MB symbol DB) and `app/Default/ExchangeList.xml` from the installer. Fresh installs would have an empty market watch.
+2. **build.ps1**: Added `--hidden-import google.protobuf` to both proxy and hist server builds. Also needed by the pyinstaller bundle at runtime.
+
+### Session 2026-07-25: Fix 3 — Mock bar data + full compatibility audit
+
+**Fix**: Added `build_bar_response()` in `bridge_mitm_proxy.py` — when the proxy receives a bar request from the Core, it intercepts it and responds locally with 100 mock OHLC bars and 50 mock time-and-sales quotes. CQG demo server accepts logon but **never responds to `TIME_BAR_REQUEST`** even on weekdays.
+
+**Two more bugs fixed:**
+1. **build.ps1: removed `ca.key` from Exclude list** — Without `ca.key`, `ensure_ca()` regenerates the CA cert on first run, invalidating the CA cert installed to Windows Trust Store.
+2. **build.ps1: removed `*.xml` from robocopy exclusion** — Excluded `SymbolDatabaseList.xml` (21.8MB) and `ExchangeList.xml`, causing empty market watch on fresh installs.
 
 ### Previously Fixed
 - Runtime EXEs (`Deepchart.Core.exe`, `BridgeWrapper.exe`, `VolumetricaBridge.exe`) now tracked in git instead of gitignored

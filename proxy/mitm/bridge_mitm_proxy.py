@@ -556,9 +556,10 @@ async def forward_client_to_cqg(client_r, cqg_w, client_w, initial_remaining=b""
                             if bar_response:
                                 client_w.write(bar_response)
                                 await client_w.drain()
-                            else:
-                                tb_patched = patch_timebar_request(payload, mask_key, fin, opcode)
-                                cqg_w.write(tb_patched if tb_patched else raw_frame)
+                            # Always forward to CQG too — client may bundle market data subscriptions
+                            # in the same frame as bar requests
+                            tb_patched = patch_timebar_request(payload, mask_key, fin, opcode)
+                            cqg_w.write(tb_patched if tb_patched else raw_frame)
                     else:
                         cqg_w.write(raw_frame)
                 else:
@@ -722,10 +723,9 @@ async def server_ping_watchdog(client_w, last_msg_time, stop_event):
 
 # ─── Connection handler ─────────────────────────────────────────────────────────
 def is_historical_route(sni, path):
-    """Determine if this connection should be routed to the local mock historical server."""
+    """Determine if this connection should be routed to the local mock historical server.
+    Uses ONLY the SNI hostname — CQG WebSocket upgrades also use path '/'."""
     if sni and ("historical" in sni or "deepcharts" in sni):
-        return True
-    if path == "/":
         return True
     return False
 
