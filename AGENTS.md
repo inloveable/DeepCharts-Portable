@@ -58,9 +58,49 @@ git clone <repo>
 ```
 **IMPORTANT**: `build.ps1` must run as a NORMAL user — PyInstaller 7.0 blocks running as admin. Only run the installer (`DeepCharts-Setup-X.exe`) as admin.
 
+### Session 2026-07-28: Fix installer hosts file bug + full architecture audit
+
+**ROOT CAUSE of "CQG not connecting": Inno Setup `ModifyHostsFile` single-quote PowerShell bug**
+
+`installer/DeepCharts.iss` line 148 used single-quoted PowerShell string `'127.0.0.1 $h'` in the `Add-Content` command. In PowerShell, single-quoted strings do NOT expand variables. So the hosts file received the literal text `127.0.0.1 $h` instead of `127.0.0.1 demoapi.cqg.com`. This meant no CQG domain entries were ever written to the hosts file, causing VolumetricaBridge to connect directly to real CQG servers (bypassing the MITM proxy entirely with AMPConnect patching), resulting in "no data available."
+
+**Fix**: Changed `'127.0.0.1 $h'` to `""127.0.0.1 $h""` (double-quoted PowerShell string) so `$h` expands to the actual hostname.
+
+**Verification**: After installer fix completes, check hosts file has these 4 entries:
+```
+127.0.0.1 demoapi.cqg.com
+127.0.0.1 api.cqg.com
+127.0.0.1 depth-it.historical.deepcharts.com
+127.0.0.1 data-b.historical.deepcharts.com
+```
+
+**Additional bugs found during full architecture audit:**
+
+1. **Launcher.cs `IsNewVersion` always false after install** (line 156-157): The installer removes `app/Deepchart.exe` when `app/Deepchart.Core.exe` exists (build.ps1 staging logic). Since `Core.exe` exists for both versions, `IsNewVersion` = false × false = false after every install. Launcher always uses legacy path (BridgeWrapper + VolumetricaBridge + Core). Not a functional bug for current build but the v15.6.7 new-version launcher path is never exercised on fresh installs.
+
+2. **No hosts file verification at launcher startup** (Launcher.cs `StartAll()`): The launcher does not check if hosts file has required CQG entries before starting VolumetricaBridge. If hosts entries are missing (empty hosts file, prior uninstall wipe, failed install), VolumetricaBridge bypasses the MITM proxy by connecting directly to CQG's real IP, and the connection silently fails. The launcher should either verify hosts entries on startup or provide a clear error message.
+
+3. **Hosts file can be wiped to 0 bytes** during failed reinstall/uninstall attempts. The `ModifyHostsFile(False)` (uninstall remove path) uses a regex that correctly strips CQG entries but leaves the file empty if all entries are removed, with no restoration mechanism.
+
+4. **start-deepcharts.ps1 has correct hosts file logic** (double-quoted strings, proper regex), but the installed launcher (C# compiled from Launcher.cs) does NOT use start-deepcharts.ps1 at all. launch.vbs calls start-deepcharts.ps1, but launch.vbs is not included in the Inno Setup installer payload — only the compiled C# launcher (Deepchart.exe) is shipped.
+
+5. **launch.vbs uses hardcoded fallback IP** `208.48.16.22`: If DNS resolution fails, launch.vbs falls back to this IP. The proxy code uses the same value via `config.REAL_CQG_HOST`. If CQG changes their demo server IP, this hardcoded fallback becomes stale.
+
+### Previously Fixed
+- Runtime EXEs (`Deepchart.Core.exe`, `BridgeWrapper.exe`, `VolumetricaBridge.exe`) now tracked in git instead of gitignored
+- Pre-built installer (`DeepCharts-Setup-*.exe`) now gitignored — build artifact
+- `config.py` auto-detects install root via `DEEPCHARTS_INSTALL_DIR` env var → `_MEIPASS` → file path
+- Launcher sets `DEEPCHARTS_INSTALL_DIR` env var before spawning proxy children
+- `DeployUserData()` sanitizes hardcoded user paths in XML configs
+- `build.ps1`: auto-installs pip deps, verifies Inno Setup exists, adds `--hidden-import websockets`
+- `launch.vbs`: removed `net stop iphlpsvc` (broke WSL2/WinRM)
+- `install.ps1`: removed duplicate userdata copy (handled by launcher)
+- `vol_hist_server.py`: improved PowerShell crypto call with 30s timeout
+- **DeepCharts.iss line 148**: Fixed single-quote PowerShell string bug in `ModifyHostsFile` — hosts file entries now properly written (variable `$h` expands to hostname)
+
 ### Pending
-- User to test on a fresh PC: clone → build → install → verify all services start and data flows
-- Optionally set up GitHub Releases for pre-built installer distribution
+- User to test on a fresh PC or re-install with fixed installer to verify CQG connection works
+- Consider adding hosts file verification/recovery to Launcher.cs `StartAll()` for defensive robustness
 
 ### Repo
 https://github.com/sires11017/DeepCharts-Portable (commit `26a7725` on `master`)

@@ -145,7 +145,7 @@ begin
   HostsFile := ExpandConstant('{win}\System32\drivers\etc\hosts');
   if not FileExists(HostsFile) then Exit;
   if Add then
-    Cmd := 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$hosts=@(''demoapi.cqg.com'',''api.cqg.com'',''depth-it.historical.deepcharts.com'',''data-b.historical.deepcharts.com''); $c=Get-Content '''+HostsFile+'''; foreach($h in $hosts){ if($c -notmatch ''127\\.0\\.0\\.1\s+''+$h){ Add-Content '''+HostsFile+''' ''127.0.0.1 $h'' } } ipconfig /flushdns"'
+    Cmd := 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$hosts=@(''demoapi.cqg.com'',''api.cqg.com'',''depth-it.historical.deepcharts.com'',''data-b.historical.deepcharts.com''); $c=Get-Content '''+HostsFile+'''; foreach($h in $hosts){ if($c -notmatch ''127\\.0\\.0\\.1\s+''+$h){ Add-Content '''+HostsFile+''' ""127.0.0.1 $h"" } } ipconfig /flushdns"'
   else
     Cmd := 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$hosts=@(''demoapi.cqg.com'',''api.cqg.com'',''depth-it.historical.deepcharts.com'',''data-b.historical.deepcharts.com''); $c=Get-Content '''+HostsFile+'''; $c=$c | Where-Object {$_ -notmatch ''127\\.0\\.0\\.1\s+($hosts -join ''|'')''}; $c | Set-Content '''+HostsFile+'''; ipconfig /flushdns"';
   Exec('cmd.exe', '/c ' + Cmd, '', SW_HIDE, ewWaitUntilTerminated, ResCode);
