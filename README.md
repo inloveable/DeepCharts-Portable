@@ -22,6 +22,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-deepcharts-rithmic.ps1
 
 Then in DeepChart: Connections → Add Connection → Feed Source `Rithmic` → enter Rithmic credentials → pick the matching Gateway (e.g. `Rithmic Test Orangeburg` / `Rithmic Paper Trading Chicago`) → Save → Connect. Full steps and troubleshooting: [docs/RITHMIC_SETUP.md](docs/RITHMIC_SETUP.md).
 
+## Security Review
+
+REA static audit of the bundled binaries (identity, hashes, Authenticode, hardening, P/Invoke boundaries, managed capabilities, provenance limits): [docs/REA_SECURITY_REVIEW.md](docs/REA_SECURITY_REVIEW.md).
+
+The bundled `Deepchart.Core.exe` / `VolumetricaBridge.exe` are unsigned, Eazfuscator-obfuscated, and the upstream README describes Core as "Patched"; exact equality with an official build cannot be established without the official same-version binaries. Run the package only in a disposable VM with no shared folders/clipboard and use test trading credentials.
+
 ## What You Get
 
 | Component | Source | Purpose |
