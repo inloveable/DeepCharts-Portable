@@ -14,13 +14,13 @@ Run the signed installer from `output\` → Next → Next → Finish → launch 
 
 ## Rithmic Mode (test / paper accounts)
 
-The bundled `VolumetricaBridge.exe` already contains the Rithmic RAPI connector (`app/bridge/rapiplus.dll`, `RithmicParamInfo`, `RithmicPaperTrading*` / `RithmicTestOrangeburg` gateways), so Rithmic does **not** use the CQG MITM proxy or the hosts redirect. Start only the bridge + UI:
+The bundled `VolumetricaBridge.exe` already contains the Rithmic RAPI connector (`app/bridge/rapiplus.dll`, `RithmicParamInfo`, `RithmicPaperTrading*` / `RithmicTestOrangeburg` gateways), so Rithmic does **not** use the CQG MITM proxy or the hosts redirect. The script starts the bridge and UI directly and bypasses the packaged `app\BridgeWrapper.exe` (that binary is actually the legacy CQG launcher and starts the 443/12010 Python proxies); `-Stop` also cleans up leftover Python proxy processes.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\start-deepcharts-rithmic.ps1
 ```
 
-Then in DeepChart: Connections → Add Connection → Feed Source `Rithmic` → enter Rithmic credentials → pick the matching Gateway (e.g. `Rithmic Test Orangeburg` / `Rithmic Paper Trading Chicago`) → Save → Connect. Full steps and troubleshooting: [docs/RITHMIC_SETUP.md](docs/RITHMIC_SETUP.md).
+Then in DeepChart: **Feed → Feed Settings → Add Connection** → Feed Source `Rithmic` → enter Rithmic credentials → pick the matching Gateway (e.g. `Rithmic Test Orangeburg` / `Rithmic Paper Trading Chicago`) → **Save**, then open the **Feed** dropdown and click the connection name to connect. Full steps and troubleshooting: [docs/RITHMIC_SETUP.md](docs/RITHMIC_SETUP.md).
 
 ## Security Review
 

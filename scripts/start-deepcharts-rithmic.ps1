@@ -18,7 +18,10 @@ $appDir    = Join-Path $REPO "app"
 $bridgeDir = Join-Path $REPO "app\bridge"
 $coreExe   = Join-Path $appDir  "Deepchart.Core.exe"
 $bridgeExe = Join-Path $bridgeDir "VolumetricaBridge.exe"
-$wrapperExe = Join-Path $appDir "BridgeWrapper.exe"
+
+# The packaged app\BridgeWrapper.exe is the legacy CQG launcher, not
+# launcher\BridgeWrapper.cs: it starts the 443/12010 Python proxies and
+# another Core process. Rithmic mode therefore starts the bridge directly.
 
 $cqgHosts = @(Get-CqgHostDomains)
 
@@ -28,6 +31,15 @@ function Stop-DeepChartsProcesses {
             try {
                 Write-Host "[*] Stopping $($_.ProcessName) PID $($_.Id)"
                 Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+            } catch { }
+        }
+    }
+    $pythonProcs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue)
+    foreach ($proc in $pythonProcs) {
+        if (Test-CqgProxyCommandLine -CommandLine $proc.CommandLine) {
+            try {
+                Write-Host "[*] Stopping CQG proxy $($proc.Name) PID $($proc.ProcessId)"
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
             } catch { }
         }
     }
@@ -65,7 +77,7 @@ if ($RestoreCqgHosts) {
 
 if ($DryRun) {
     Write-Host "[DryRun] REPO        : $REPO"
-    Write-Host "[DryRun] Would start : $wrapperExe --wait (working dir $bridgeDir) if present, else $bridgeExe"
+    Write-Host "[DryRun] Would start : $bridgeExe direct (working dir $bridgeDir)"
     Write-Host "[DryRun] Then start  : $coreExe (working dir $appDir)"
     foreach ($f in @($coreExe, $bridgeExe)) {
         $state = if (Test-Path $f) { "OK" } else { "MISSING" }
@@ -99,22 +111,11 @@ if ($found.Count -gt 0) {
 }
 
 # -- start ----------------------------------------------------------------
-Get-Process -Name "Deepchart.Core","VolumetricaBridge","BridgeWrapper","Deepchart" `
-    -ErrorAction SilentlyContinue | ForEach-Object {
-        try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { }
-    }
-Start-Sleep -Seconds 2
+Stop-DeepChartsProcesses
 
-if (Test-Path $wrapperExe) {
-    Write-Host "[+] Starting BridgeWrapper (--wait) ..."
-    $bp = Start-Process -FilePath $wrapperExe -ArgumentList "--wait" `
-        -WorkingDirectory $bridgeDir -WindowStyle Hidden -PassThru
-    Write-Host "    BridgeWrapper PID $($bp.Id)"
-} else {
-    Write-Host "[+] Starting VolumetricaBridge directly ..."
-    $bp = Start-Process -FilePath $bridgeExe -WorkingDirectory $bridgeDir -WindowStyle Hidden -PassThru
-    Write-Host "    VolumetricaBridge PID $($bp.Id)"
-}
+Write-Host "[+] Starting VolumetricaBridge directly (no CQG proxies) ..."
+$bp = Start-Process -FilePath $bridgeExe -WorkingDirectory $bridgeDir -WindowStyle Hidden -PassThru
+Write-Host "    VolumetricaBridge PID $($bp.Id)"
 Start-Sleep -Seconds 3
 
 Write-Host "[+] Starting Deepchart.Core ..."
@@ -123,13 +124,13 @@ Write-Host "    Deepchart.Core PID $($cp.Id)"
 
 Write-Host ""
 Write-Host "Rithmic mode started. In DeepChart:"
-Write-Host "  1. Connections -> Add Connection -> Feed Source: Rithmic (Rithmic RAPI where offered)"
+Write-Host "  1. Feed -> Feed Settings -> Add Connection -> Feed Source: Rithmic (Rithmic RAPI where offered)"
 Write-Host "  2. Username / Password = Rithmic credentials (NOT your prop-firm dashboard login)"
 Write-Host "  3. Gateway = the Server/Gateway matching the account, e.g."
 Write-Host "       Rithmic Paper Trading Chicago  (paper account)"
 Write-Host "       Rithmic Test Orangeburg        (Rithmic test account)"
 Write-Host "  4. Advanced: leave 'Use RTrader Pro' OFF for direct RAPI; uncheck"
 Write-Host "       'Add backup hist. data' (UseVolServer) if CQG hosts redirects remain"
-Write-Host "  5. Save -> Connect. Then Options -> Symbol Manager -> bind the exchange to the Rithmic feed."
+Write-Host "  5. Save, then open the Feed dropdown and click the connection; Options -> Symbol Manage -> bind exchanges."
 Write-Host ""
 Write-Host "Full steps / troubleshooting: docs\RITHMIC_SETUP.md"
