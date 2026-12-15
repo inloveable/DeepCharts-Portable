@@ -12,6 +12,16 @@ cd DeepCharts-Portable
 
 Run the signed installer from `output\` → Next → Next → Finish → launch from Start Menu.
 
+## Rithmic Mode (test / paper accounts)
+
+The bundled `VolumetricaBridge.exe` already contains the Rithmic RAPI connector (`app/bridge/rapiplus.dll`, `RithmicParamInfo`, `RithmicPaperTrading*` / `RithmicTestOrangeburg` gateways), so Rithmic does **not** use the CQG MITM proxy or the hosts redirect. Start only the bridge + UI:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\start-deepcharts-rithmic.ps1
+```
+
+Then in DeepChart: Connections → Add Connection → Feed Source `Rithmic` → enter Rithmic credentials → pick the matching Gateway (e.g. `Rithmic Test Orangeburg` / `Rithmic Paper Trading Chicago`) → Save → Connect. Full steps and troubleshooting: [docs/RITHMIC_SETUP.md](docs/RITHMIC_SETUP.md).
+
 ## What You Get
 
 | Component | Source | Purpose |
