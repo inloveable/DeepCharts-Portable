@@ -73,10 +73,23 @@ Assert-True ($kept -contains "10.0.0.1 api.cqg.com.example.com") "keeps lookalik
 Assert-True ($kept -contains "127.0.0.1 other.example.com") "keeps unrelated host"
 Assert-True (-not ($kept -match "127\.0\.0\.1\s+(demoapi\.cqg\.com|api\.cqg\.com|depth-it\.historical\.deepcharts\.com|data-b\.historical\.deepcharts\.com)\s*$")) "no CQG redirect lines remain"
 
+# 4b. Command-line detection used to stop leftover CQG proxy processes
+$proxyCmd1 = '"C:\Python311\python.exe" "C:\repo\proxy\mitm\bridge_mitm_proxy.py"'
+$proxyCmd2 = 'python.exe C:\repo\proxy\mitm\vol_hist_server.py'
+Assert-True (Test-CqgProxyCommandLine -CommandLine $proxyCmd1) "matches quoted bridge_mitm_proxy.py command line"
+Assert-True (Test-CqgProxyCommandLine -CommandLine $proxyCmd2) "matches unquoted vol_hist_server.py command line"
+Assert-True (-not (Test-CqgProxyCommandLine -CommandLine 'python.exe C:\repo\other.py')) "does not match unrelated python command line"
+Assert-True (-not (Test-CqgProxyCommandLine -CommandLine '')) "does not match empty command line"
+Assert-True (-not (Test-CqgProxyCommandLine -CommandLine $null)) "does not match null command line"
+
 # 5. Static checks: Rithmic mode must not start CQG MITM / mock / firewall
 $scriptText = Get-Content $script -Raw
 $startsProxy = $scriptText -match 'Start-Process[^\r\n]*(bridge_mitm_proxy|vol_hist_server|DeepChartsProxy|DeepChartsHistServer)'
 Assert-True (-not $startsProxy) "does not Start-Process the CQG proxy or mock hist server"
+$usesWrapper = $scriptText -match 'Start-Process[^\r\n]*BridgeWrapper'
+Assert-True (-not $usesWrapper) "does not Start-Process the packaged BridgeWrapper (legacy CQG launcher)"
+$stopsProxy = ($scriptText -match 'Get-CimInstance\s+Win32_Process') -and ($scriptText -match 'Test-CqgProxyCommandLine')
+Assert-True $stopsProxy "stops leftover CQG proxy Python processes by command line"
 $newFirewall = $scriptText -match 'New-NetFirewallRule|netsh\s+advfirewall'
 Assert-True (-not $newFirewall) "does not touch firewall rules"
 $certCmd = $scriptText -match 'Import-Certificate|Cert:\\LocalMachine|New-SelfSignedCertificate'
@@ -98,7 +111,8 @@ $err = $p.StandardError.ReadToEnd()
 $p.WaitForExit()
 $exit = $p.ExitCode
 Assert-True ($exit -eq 0) "DryRun exits 0 (got $exit)"
-Assert-True ($out -match '\[DryRun\] Would start : .*BridgeWrapper\.exe --wait') "DryRun mentions BridgeWrapper --wait"
+Assert-True ($out -match '\[DryRun\] Would start : .*VolumetricaBridge\.exe direct') "DryRun starts VolumetricaBridge directly"
+Assert-True (-not ($out -match 'BridgeWrapper|--wait')) "DryRun does not use the legacy BridgeWrapper --wait path"
 Assert-True ($out -match '\[DryRun\] Then start\s+: .*Deepchart\.Core\.exe') "DryRun mentions Deepchart.Core.exe"
 Assert-True ($out -match '\[DryRun\] OK : .*Deepchart\.Core\.exe') "DryRun says Core exists"
 Assert-True ($out -match '\[DryRun\] OK : .*VolumetricaBridge\.exe') "DryRun says Bridge exists"

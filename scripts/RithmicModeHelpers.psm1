@@ -35,4 +35,11 @@ function Remove-CqgHostsEntries {
     return $kept.ToArray()
 }
 
-Export-ModuleMember -Function Get-CqgHostDomains, Test-CqgHostsLine, Remove-CqgHostsEntries
+function Test-CqgProxyCommandLine {
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyString()][string]$CommandLine)
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    return [bool]($CommandLine -match '(?i)(?:^|[\\/])(bridge_mitm_proxy|vol_hist_server)\.py(?:\s|$|")')
+}
+
+Export-ModuleMember -Function Get-CqgHostDomains, Test-CqgHostsLine, Remove-CqgHostsEntries, Test-CqgProxyCommandLine
