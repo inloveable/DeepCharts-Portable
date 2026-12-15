@@ -12,6 +12,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $REPO = Split-Path -Parent $PSScriptRoot
+Import-Module (Join-Path $PSScriptRoot "RithmicModeHelpers.psm1") -Force
 
 $appDir    = Join-Path $REPO "app"
 $bridgeDir = Join-Path $REPO "app\bridge"
@@ -19,12 +20,7 @@ $coreExe   = Join-Path $appDir  "Deepchart.Core.exe"
 $bridgeExe = Join-Path $bridgeDir "VolumetricaBridge.exe"
 $wrapperExe = Join-Path $appDir "BridgeWrapper.exe"
 
-$cqgHosts = @(
-    "demoapi.cqg.com",
-    "api.cqg.com",
-    "depth-it.historical.deepcharts.com",
-    "data-b.historical.deepcharts.com"
-)
+$cqgHosts = @(Get-CqgHostDomains)
 
 function Stop-DeepChartsProcesses {
     foreach ($name in @("Deepchart", "Deepchart.Core", "VolumetricaBridge", "BridgeWrapper")) {
@@ -58,13 +54,7 @@ if ($RestoreCqgHosts) {
     }
     $hostsFile = "$env:SystemRoot\System32\drivers\etc\hosts"
     $lines = Get-Content $hostsFile
-    $kept = foreach ($line in $lines) {
-        $hit = $false
-        foreach ($h in $cqgHosts) {
-            if ($line -match ([regex]::Escape($h) + "(\s|$)")) { $hit = $true }
-        }
-        if (-not $hit) { $line }
-    }
+    $kept = @(Remove-CqgHostsEntries -Lines $lines)
     if ($DryRun) {
         Write-Host "[DryRun] Would remove CQG hosts entries from $hostsFile"
     } else {

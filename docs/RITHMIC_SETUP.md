@@ -82,6 +82,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-deepcharts-rithmic.ps1 
 | Rithmic 协议页未签 | 在 RTrader Pro 里 Accept；Rithmic 侧返回 not authorized |
 | 多平台同时登录失败 | Rithmic 允许多平台的场景通常是 RTrader Pro 插件共享登录；直连 RAPI 时先退出其它占用登录的客户端再试 |
 
+## 单元测试
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-rithmic-mode.ps1
+```
+
+32 条断言（无 Pester、无管理员、无网络、不启动进程）：脚本文法解析、CQG hosts 域名的精确匹配/误匹配、hosts 清理只删 4 条 CQG 重定向、静态检查确认 Rithmic 模式不启动 MITM/假历史服务/防火墙/证书、`-DryRun` 子进程退出码与输出、README/文档存在性。CI 在 `.github/workflows/test-rithmic-mode.yml`。
+
 ## 已验证 / 未验证边界
 
 - 已验证：二进制元数据/字符串确认 `Rithmic` feed、`RithmicParamInfo`、RAPI 引用、`rapiplus.dll`、`RithmicTestOrangeburg` 与 `RithmicPaperTrading*` 枚举都在包内；脚本已做 `-DryRun` 路径检查与 PowerShell 语法解析。
